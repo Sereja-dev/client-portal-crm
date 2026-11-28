@@ -19,6 +19,17 @@ import { createTrialSubscription } from "../src/lib/billing/provisioning";
  * Subscription — except created eagerly, at seed time, so a fresh
  * `npm run db:seed` run produces an already-connected demo organization
  * rather than depending on that lazy, request-scoped path ever running.
+ *
+ * Trust boundary: the functions below take an already-connected
+ * `PrismaClient` and do no target validation of their own — they write to
+ * whatever database that client was constructed with. `seed-guard.ts`'s
+ * `assertSeedTargetIsAllowed()` is what makes `npm run db:seed` (the only
+ * production-reachable caller) safe, by checking the target *before*
+ * `seed.ts` ever constructs its client. Call these functions directly
+ * only from fully isolated test infrastructure (as
+ * `test/integration/seed/demo-organization.test.ts` already does, against
+ * the local PGlite-backed test database) — never with a client pointed at
+ * a real Supabase project without that same guard having run first.
  */
 
 /**

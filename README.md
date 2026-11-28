@@ -6,27 +6,25 @@ A multi-tenant CRM SaaS for freelancers and small agencies — every account is 
 
 ## Live demo
 
-**[client-portal-crm.vercel.app](https://client-portal-crm.vercel.app)**
+This README previously published a shared staff/Client Portal login
+(`demo@clientportal.dev` and related accounts) directly against this
+project's own Production deployment and database. That has been retired —
+publishing a publicly-writable login into the same database real users
+depend on isn't something this project does. **Removing those credentials
+from this file does not revoke them or remove them from Git history, any
+fork, or any existing clone** — anyone who already has a copy of this
+repository from before this change still has them.
 
-Staff demo credentials (Owner):
+To see the product populated with realistic sample data, run it locally
+instead — the **preferred** path is fully local and needs no project-ref
+bookkeeping at all:
 
-| | |
-|---|---|
-| Email | `demo@clientportal.dev` |
-| Password | `DemoPassword123!` |
+1. Run `supabase start` (see `supabase/config.toml`) to bring up a local Postgres and local Supabase Auth/Storage. Point `DATABASE_URL` at `postgresql://postgres:postgres@127.0.0.1:54322/postgres` and `NEXT_PUBLIC_SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` at `http://127.0.0.1:54321` and the key `supabase start` prints (a public, well-known local default, not a project secret).
+2. Run `npm run db:seed` (`prisma/seed.ts`). It creates a fully worked demo organization — clients, projects, tasks, invoices, comments, notifications, and a Client Portal login — entirely inside that local stack, and prints the login it created to your own terminal.
 
-A second staff account (`demo2@clientportal.dev`, same password) is a plain **Member** of the same organization — sign in as either to see the same shared workspace, with the Team page showing both.
+A safety guard (`prisma/seed-guard.ts`) trusts this local path unconditionally, because a loopback address rules out the single most common accident — a `DATABASE_URL`/`NEXT_PUBLIC_SUPABASE_URL` that's actually a remote host. **It is not an infallible guarantee**: a local SSH tunnel, port-forward, or proxy bound to that same loopback address and silently relaying to a remote service is indistinguishable from a genuinely local one from inside this check — don't point one at Production and then "seed locally" through it. Pointing the seed at a real hosted Supabase project instead is also supported, but requires explicitly setting `SEED_ALLOW_REMOTE_TARGET=true` and an `SEED_ALLOWED_SUPABASE_PROJECT_REF` that independently matches both `NEXT_PUBLIC_SUPABASE_URL` and `DATABASE_URL` — see `.env.example` and the guard's own header comment for exactly what that can and cannot prove (it checks that three values agree with each other, never that the project they agree on isn't Production).
 
-Client Portal demo credentials (a real, separate portal-only identity, invited into one of the demo clients):
-
-| | |
-|---|---|
-| Email | `portal-demo@clientportal.dev` |
-| Password | `DemoPassword123!` |
-
-All three accounts are seeded via `npm run db:seed` (`prisma/seed.ts`, see [Database setup](#database-setup-prisma)) into one already-connected demo organization — clients, projects, tasks, invoices, a couple of threaded comments (including an @-mention), and a couple of notifications, so every staff account lands directly on a populated dashboard, no extra setup step required. Attachments are deliberately not seeded: an Attachment row is a pointer to a real Supabase Storage object, and the seed script performs no Storage upload, so a fake row would just 404 — upload a real file through the app itself to see that flow.
-
-These demo credentials are intentionally public — the seeded organization uses only fictional data (see [prisma/seed.ts](prisma/seed.ts)), but the account has full read/write access, so treat data in it as disposable and re-seedable, not as a stable fixture between sessions.
+A separate, public, read-only guided preview (fictional sample data, no backend, no account required) is being prepared for the marketing site — not yet published.
 
 ## Screenshots
 
@@ -200,6 +198,7 @@ Full detail (including exactly where to find each value and what happens if an o
 |---|---|---|
 | Database | `DATABASE_URL`, `DIRECT_URL` | Supabase connection strings — pooled vs. direct, see below |
 | Supabase | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Service role key is server-only — used for seeding and Storage |
+| Seeding (remote path only) | `SEED_ALLOW_REMOTE_TARGET`, `SEED_ALLOWED_SUPABASE_PROJECT_REF`, `SEED_BLOCKED_SUPABASE_PROJECT_REFS` | Only needed by `npm run db:seed` against a hosted project — not needed for the preferred local (`supabase start`) path; see [Database setup](#database-setup-prisma) |
 | Email | `RESEND_API_KEY`, `INVITATION_FROM_EMAIL` | Optional — invitations fall back to a copyable link if unset |
 | App | `APP_BASE_URL`, `CRON_SECRET` | Base URL for email links; secret required by the two cron routes |
 | Platform branding/legal | `PLATFORM_NAME`, `PLATFORM_TAGLINE`, `PLATFORM_LOGO_URL`, `PLATFORM_FAVICON_URL`, `PLATFORM_LEGAL_NAME`, `PLATFORM_LEGAL_ADDRESS`, `PLATFORM_SUPPORT_EMAIL`, `PLATFORM_JURISDICTION`, `PLATFORM_BILLING_EMAIL`, `PLATFORM_REPLY_TO_EMAIL` | All optional, white-label the product's own identity/legal pages |
@@ -244,13 +243,13 @@ The full data model lives in `prisma/schema.prisma` — Organizations/Membership
 
    **This is for a local/fresh database only.** For the real Production database, never run a plain `npx prisma migrate status`/`migrate deploy` — `prisma.config.ts` only auto-loads a bare `.env`, never `.env.production.db.local` (the canonical local file for real Production credentials — see the [Deployment](#deployment-vercel) section below), so a plain invocation can silently read stale credentials instead of failing loudly. Use `npm run prisma:prod:status` / `npm run prisma:prod:deploy` instead — see below.
 
-2. **(Optional) Seed demo data.** Requires `SUPABASE_SERVICE_ROLE_KEY` to be set — the seed script (`prisma/seed.ts`) creates three real Supabase Auth accounts (two staff, one Client Portal contact — see [Live demo](#live-demo) above for credentials), a real Organization with both staff accounts as Members of it, and fills it with realistic clients, projects, tasks, invoices, comments, and notifications — already connected, so the very first login lands on a populated dashboard rather than an empty workspace:
+2. **(Optional) Seed demo data.** Requires `SUPABASE_SERVICE_ROLE_KEY` to be set (see [Environment variables](#environment-variables) and `.env.example`) — the seed script (`prisma/seed.ts`) creates three real Supabase Auth accounts (two staff, one Client Portal contact), a real Organization with both staff accounts as Members of it, and fills it with realistic clients, projects, tasks, invoices, comments, and notifications — already connected, so the very first login lands on a populated dashboard rather than an empty workspace. Before any of that, `prisma/seed-guard.ts` checks the target: both `NEXT_PUBLIC_SUPABASE_URL` and `DATABASE_URL` pointed at a local `supabase start` stack (127.0.0.1) is allowed unconditionally — this rules out a `DATABASE_URL`/`NEXT_PUBLIC_SUPABASE_URL` that's actually a remote host, though it can't detect a tunnel or proxy deliberately relaying that same loopback address to somewhere else (see the guard's own header comment). Pointing both at the same hosted project instead additionally requires `SEED_ALLOW_REMOTE_TARGET=true` and a matching `SEED_ALLOWED_SUPABASE_PROJECT_REF`, set deliberately by you, not copied from whatever's currently configured — and even then, the guard can only prove those values agree with each other, never that the project they agree on isn't Production. See [Live demo](#live-demo) above and `.env.example` for the exact variables and their limits:
 
    ```bash
    npm run db:seed
    ```
 
-   This prints the demo login credentials (email + password) to the console.
+   This prints the demo login credentials (email + password) it just created to your own terminal — they exist only in whatever project your own `.env` points at.
 
 3. **(Optional) Browse the database** with Prisma Studio:
 
