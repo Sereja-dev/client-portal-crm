@@ -456,6 +456,7 @@ async function main() {
     supabaseApiUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
     databaseUrl: process.env.DATABASE_URL,
     allowedProjectRef: process.env.SEED_ALLOWED_SUPABASE_PROJECT_REF,
+    allowRemoteTarget: process.env.SEED_ALLOW_REMOTE_TARGET,
     blockedProjectRefs: process.env.SEED_BLOCKED_SUPABASE_PROJECT_REFS,
   });
 

@@ -2,46 +2,56 @@
  * Prevents `npm run db:seed` from writing to an unintended Supabase
  * project — most importantly, Production — by default.
  *
- * TRUST MODEL — read this before changing anything below.
+ * TRUST MODEL — read this before changing anything below. There are two
+ * genuinely different paths here, with two genuinely different strengths
+ * of guarantee. Conflating them is the mistake this file exists to avoid.
  *
- * This guard proves exactly one thing: that NEXT_PUBLIC_SUPABASE_URL (the
- * Auth/Storage target), DATABASE_URL (the Postgres write target), and
- * SEED_ALLOWED_SUPABASE_PROJECT_REF (an explicit, separately-typed
- * confirmation) all name the *same* Supabase project. An earlier version
- * of this guard checked only NEXT_PUBLIC_SUPABASE_URL and did not notice
- * when DATABASE_URL pointed somewhere else entirely — seeding would have
- * run against whatever DATABASE_URL named, Production included, as long
- * as the one checked variable happened to look right. This version closes
- * that specific gap: all three must independently agree.
+ * ── THE LOCAL PATH (a real guarantee) ──────────────────────────────────
+ * If NEXT_PUBLIC_SUPABASE_URL *and* DATABASE_URL both resolve to a
+ * loopback host (127.0.0.1, ::1, or "localhost" — see `isLoopbackHost`),
+ * seeding is allowed unconditionally. This is not "the operator says it's
+ * local" — a loopback address is, as a matter of network topology, not
+ * reachable from outside this machine. No string an operator could type
+ * makes a loopback connection reach a remote database instead. That's a
+ * structural fact, not a claim, and it's the only check in this file that
+ * actually earns the word "guarantee." This is also the repository's own
+ * documented local-development path: `supabase/config.toml` configures
+ * the Supabase CLI's local stack at exactly these ports (API 54321, DB
+ * 54322) — `supabase start` is what a developer runs to get both.
  *
- * It CANNOT prove the agreed-upon project is not Production. If an
- * operator points NEXT_PUBLIC_SUPABASE_URL, DATABASE_URL, and
- * SEED_ALLOWED_SUPABASE_PROJECT_REF at the real Production project — by
- * mistake or on purpose — every check here passes, because internal
- * consistency is all three values can ever establish from inside this
- * process. Nothing in this script can learn which project ref Production
- * actually uses without being told, and this script is deliberately never
- * told that (doing so would mean embedding or fetching a real Production
- * identifier here, which this change does not do).
+ * ── THE REMOTE PATH (consistency only, never proof) ────────────────────
+ * If both targets are hosted (a real *.supabase.co project), seeding
+ * requires `SEED_ALLOW_REMOTE_TARGET=true` *and* an explicit
+ * `SEED_ALLOWED_SUPABASE_PROJECT_REF` that matches both the Auth/Storage
+ * project (NEXT_PUBLIC_SUPABASE_URL) and the database project
+ * (DATABASE_URL) exactly. All this proves is that three independently-
+ * configured values agree with each other. It does NOT prove the project
+ * they agree on isn't Production — nothing inside this process can learn
+ * what Production's real project ref is without being told, and this
+ * file is deliberately never told that. `SEED_ALLOW_REMOTE_TARGET` exists
+ * specifically so going remote at all requires a second, separate,
+ * deliberate action beyond "the strings happen to match" — the local
+ * path needs no such flag, on purpose, because it doesn't need the help.
  *
- * Two things follow from that limitation, both deliberate:
+ * `SEED_BLOCKED_SUPABASE_PROJECT_REFS` is a further, independent veto for
+ * the remote path only: a ref listed there is refused even if every other
+ * check passes. It is empty by default and provides no protection until
+ * the project owner — who actually knows Production's real ref, which
+ * this script does not and must not try to obtain — deliberately
+ * populates it. That is a separate, unavoidable setup decision; this file
+ * cannot make it on anyone's behalf.
  *
- * 1. The error messages below never suggest a value to type in. An
- *    earlier version printed "set it to <whatever's currently
- *    configured>" — convenient when the operator's setup is already
- *    correct, but exactly backwards when NEXT_PUBLIC_SUPABASE_URL happens
- *    to be pointed at Production: it would have suggested confirming
- *    that. Every message here just explains what didn't match and points
- *    at the docs, never the live value as "the answer."
+ * ── MIXED TARGETS ───────────────────────────────────────────────────────
+ * A loopback Auth URL with a remote database, or the reverse, is always
+ * refused. A database being local says nothing about whether Auth/
+ * Storage is, and vice versa — both must independently be local, or both
+ * must independently be remote-and-approved.
  *
- * 2. SEED_BLOCKED_SUPABASE_PROJECT_REFS exists as a second, independent
- *    layer for whoever actually knows Production's project ref (the
- *    owner, not this script) to use: any ref listed there is refused
- *    outright, and this check is never skipped by
- *    SEED_ALLOWED_SUPABASE_PROJECT_REF agreeing with it. It is empty by
- *    default and provides no protection until the owner deliberately
- *    populates it — that is an unavoidable, separate setup step, not
- *    something this guard can do on its own.
+ * ── EVERYTHING ELSE ─────────────────────────────────────────────────────
+ * A private-network address (e.g. a LAN IP), a custom domain, a proxy, or
+ * any URL this file can't parse is refused outright — never guessed at,
+ * and never treated as "probably local" just because it isn't a public
+ * hosted Supabase URL.
  */
 
 /** Supabase project refs are always exactly 20 lowercase alphanumeric characters. */
@@ -55,66 +65,84 @@ function isValidRef(ref: string): boolean {
   return PROJECT_REF_PATTERN.test(ref);
 }
 
-/**
- * The Auth/Storage target: NEXT_PUBLIC_SUPABASE_URL, e.g.
- * "https://abcdefghijklmnopqrst.supabase.co". Only this exact, documented
- * hosted-API format is recognized; anything else returns null rather than
- * guessing. `new URL()` (not a whole-string regex) is used so a
- * percent-encoded or Unicode/IDN-confusable hostname is normalized by the
- * platform's own URL parser before comparison, instead of being matched
- * as a raw string.
- */
-export function extractSupabaseProjectRefFromApiUrl(url: string | undefined): string | null {
-  if (!url) return null;
-  let parsed: URL;
+function tryParseUrl(value: string | undefined): URL | null {
+  if (!value) return null;
   try {
-    parsed = new URL(url.trim());
+    return new URL(value.trim());
   } catch {
     return null;
   }
-  if (parsed.protocol !== "https:") return null;
-
-  const match = parsed.hostname.match(/^([a-z0-9]{20})\.supabase\.co$/i);
-  if (!match) return null;
-
-  const ref = normalizeRef(match[1]);
-  return isValidRef(ref) ? ref : null;
 }
 
-export type DatabaseUrlKind = "direct" | "pooler" | "unrecognized";
+/**
+ * True only for an actual loopback address — 127.0.0.0/8, ::1, or the
+ * hostname "localhost". Deliberately excludes private-network addresses
+ * (e.g. 10.x/172.16-31.x/192.168.x LAN IPs) and anything else that merely
+ * "looks like" local development: those are reachable from other devices
+ * on the same network and are not the structural guarantee this check
+ * relies on.
+ */
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (host === "localhost" || host === "::1" || host === "[::1]") return true;
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const first = Number(ipv4Match[1]);
+    return first === 127 && ipv4Match.slice(2).every((octet) => Number(octet) <= 255);
+  }
+  return false;
+}
+
+export type ApiUrlClassification =
+  | { kind: "local" }
+  | { kind: "hosted"; ref: string }
+  | { kind: "unrecognized" };
+
+/** Classifies NEXT_PUBLIC_SUPABASE_URL as local (loopback), a recognized hosted project, or unrecognized. */
+export function classifySupabaseApiUrl(url: string | undefined): ApiUrlClassification {
+  const parsed = tryParseUrl(url);
+  if (!parsed) return { kind: "unrecognized" };
+
+  if (isLoopbackHost(parsed.hostname)) {
+    return { kind: "local" };
+  }
+
+  if (parsed.protocol !== "https:") return { kind: "unrecognized" };
+  const match = parsed.hostname.match(/^([a-z0-9]{20})\.supabase\.co$/i);
+  if (!match) return { kind: "unrecognized" };
+  const ref = normalizeRef(match[1]);
+  return isValidRef(ref) ? { kind: "hosted", ref } : { kind: "unrecognized" };
+}
+
+export type DatabaseUrlClassification =
+  | { kind: "local" }
+  | { kind: "hosted"; ref: string; connectionKind: "direct" | "pooler" }
+  | { kind: "unrecognized" };
 
 /**
- * The actual Postgres write target: DATABASE_URL. Recognizes exactly two
- * documented Supabase formats and nothing else:
- *   - direct:  postgresql://...@db.<ref>.supabase.co:5432/...
- *   - pooler:  postgresql://postgres.<ref>:...@aws-<n>-<region>.pooler.supabase.com:6543/...
- *             (the project ref lives in the username, not the hostname)
- * A local Postgres database, a custom domain, a proxy, or any other
- * unrecognized shape returns `{ ref: null, kind: "unrecognized" }` —
- * deliberately not guessed at. The username is decoded with
- * `decodeURIComponent` (URL's own `.username` getter returns it still
- * percent-encoded) so a percent-encoded username is compared correctly
- * rather than as raw encoded text; a username that fails to decode is
- * treated as unrecognized.
+ * Classifies DATABASE_URL as local (loopback), a recognized hosted
+ * Supabase project (direct: db.<ref>.supabase.co, or pooler:
+ * aws-<n>-<region>.pooler.supabase.com with a postgres.<ref> username),
+ * or unrecognized. The pooler username is decoded with
+ * `decodeURIComponent` (URL's own `.username` getter leaves it
+ * percent-encoded) so an encoded username is compared correctly; a
+ * username that fails to decode is treated as unrecognized.
  */
-export function extractSupabaseProjectRefFromDatabaseUrl(
-  url: string | undefined,
-): { ref: string | null; kind: DatabaseUrlKind } {
-  if (!url) return { ref: null, kind: "unrecognized" };
-  let parsed: URL;
-  try {
-    parsed = new URL(url.trim());
-  } catch {
-    return { ref: null, kind: "unrecognized" };
-  }
+export function classifyDatabaseUrl(url: string | undefined): DatabaseUrlClassification {
+  const parsed = tryParseUrl(url);
+  if (!parsed) return { kind: "unrecognized" };
   if (parsed.protocol !== "postgresql:" && parsed.protocol !== "postgres:") {
-    return { ref: null, kind: "unrecognized" };
+    return { kind: "unrecognized" };
+  }
+
+  if (isLoopbackHost(parsed.hostname)) {
+    return { kind: "local" };
   }
 
   const directMatch = parsed.hostname.match(/^db\.([a-z0-9]{20})\.supabase\.co$/i);
   if (directMatch) {
     const ref = normalizeRef(directMatch[1]);
-    return isValidRef(ref) ? { ref, kind: "direct" } : { ref: null, kind: "unrecognized" };
+    return isValidRef(ref) ? { kind: "hosted", ref, connectionKind: "direct" } : { kind: "unrecognized" };
   }
 
   const isPoolerHost = /^aws-\d+-[a-z0-9-]+\.pooler\.supabase\.(?:com|co)$/i.test(parsed.hostname);
@@ -123,16 +151,18 @@ export function extractSupabaseProjectRefFromDatabaseUrl(
     try {
       username = decodeURIComponent(parsed.username ?? "");
     } catch {
-      return { ref: null, kind: "unrecognized" };
+      return { kind: "unrecognized" };
     }
     const userMatch = username.match(/^postgres\.([a-z0-9]{20})$/i);
     if (userMatch) {
       const ref = normalizeRef(userMatch[1]);
-      return isValidRef(ref) ? { ref, kind: "pooler" } : { ref: null, kind: "unrecognized" };
+      return isValidRef(ref)
+        ? { kind: "hosted", ref, connectionKind: "pooler" }
+        : { kind: "unrecognized" };
     }
   }
 
-  return { ref: null, kind: "unrecognized" };
+  return { kind: "unrecognized" };
 }
 
 export class SeedTargetNotAllowedError extends Error {}
@@ -142,45 +172,74 @@ export interface SeedTargetConfig {
   supabaseApiUrl: string | undefined;
   /** DATABASE_URL — the actual Postgres write target. */
   databaseUrl: string | undefined;
-  /** SEED_ALLOWED_SUPABASE_PROJECT_REF — an explicit, deliberately-typed confirmation. */
+  /** SEED_ALLOWED_SUPABASE_PROJECT_REF — required only for the remote path. */
   allowedProjectRef: string | undefined;
+  /** SEED_ALLOW_REMOTE_TARGET — must be exactly "true" to seed any hosted (non-local) project at all. */
+  allowRemoteTarget: string | undefined;
   /**
-   * SEED_BLOCKED_SUPABASE_PROJECT_REFS — optional, comma-separated. A ref
-   * listed here is refused unconditionally, even if it matches
-   * `allowedProjectRef` exactly. Empty by default; populating it with
-   * Production's real ref is a deliberate step for whoever knows that
-   * value, not something this guard infers.
+   * SEED_BLOCKED_SUPABASE_PROJECT_REFS — optional, comma-separated,
+   * remote-path only. A ref listed here is refused unconditionally, even
+   * if it matches `allowedProjectRef` exactly. Empty by default;
+   * populating it with Production's real ref is a deliberate step for
+   * whoever knows that value, not something this guard infers.
    */
   blockedProjectRefs: string | undefined;
 }
 
 /**
- * Throws `SeedTargetNotAllowedError` unless the Auth target, the database
- * target, and an explicit allowlist all independently resolve to the
- * exact same Supabase project, and that project isn't on the (optional)
- * blocklist. Call this before any other seeding work happens — before
- * any Auth, Storage, or database call.
+ * Throws `SeedTargetNotAllowedError` unless the seed target is either
+ * (a) fully local — both the Auth/Storage URL and the database URL
+ * resolve to a loopback host — or (b) fully remote, explicitly opted
+ * into via `allowRemoteTarget`, internally consistent across Auth/
+ * database/allowlist, and not on the blocklist. Call this before any
+ * other seeding work happens — before any Auth, Storage, or database
+ * call.
  */
 export function assertSeedTargetIsAllowed(config: SeedTargetConfig): void {
-  const authRef = extractSupabaseProjectRefFromApiUrl(config.supabaseApiUrl);
-  if (!authRef) {
+  const api = classifySupabaseApiUrl(config.supabaseApiUrl);
+  const db = classifyDatabaseUrl(config.databaseUrl);
+
+  if (api.kind === "unrecognized") {
     throw new SeedTargetNotAllowedError(
-      "Refusing to seed: NEXT_PUBLIC_SUPABASE_URL is missing or is not a recognized " +
-        "https://<project-ref>.supabase.co URL. This guard only recognizes Supabase's " +
-        "standard hosted API URL format and refuses to guess at anything else — see " +
+      "Refusing to seed: NEXT_PUBLIC_SUPABASE_URL is missing or is not a recognized target — " +
+        "neither a loopback URL (http://127.0.0.1:54321, the Supabase CLI's local stack) nor a " +
+        "hosted https://<project-ref>.supabase.co URL. Nothing else is guessed at — see " +
+        ".env.example and the README's Live demo section.",
+    );
+  }
+  if (db.kind === "unrecognized") {
+    throw new SeedTargetNotAllowedError(
+      "Refusing to seed: DATABASE_URL is missing or is not a recognized target — neither a " +
+        "loopback connection (postgresql://...@127.0.0.1:54322/..., the Supabase CLI's local " +
+        "stack) nor a recognized Supabase direct or pooler connection format. A private-network " +
+        "address, a custom domain, or a proxy is refused rather than guessed at — see " +
         ".env.example and the README's Live demo section.",
     );
   }
 
-  const { ref: dbRef, kind: dbKind } = extractSupabaseProjectRefFromDatabaseUrl(config.databaseUrl);
-  if (!dbRef) {
+  if (api.kind === "local" && db.kind === "local") {
+    // Both targets are loopback addresses — structurally unreachable from
+    // outside this machine. No further check adds anything here.
+    return;
+  }
+
+  if (api.kind === "local" || db.kind === "local") {
     throw new SeedTargetNotAllowedError(
-      "Refusing to seed: DATABASE_URL is missing or does not match a recognized Supabase " +
-        "direct (db.<ref>.supabase.co) or pooler (aws-<n>-<region>.pooler.supabase.com with a " +
-        "postgres.<ref> username) connection format. A local Postgres database, a custom " +
-        "domain, or a proxy is not recognized by this guard and is refused rather than " +
-        "guessed at — see .env.example and the README's Live demo section for the supported " +
-        "local/test setup.",
+      "Refusing to seed: NEXT_PUBLIC_SUPABASE_URL and DATABASE_URL must either both be local " +
+        "(the Supabase CLI's loopback stack) or both be the same remote project — a local " +
+        "database does not prove Auth/Storage is local, and the reverse doesn't either.",
+    );
+  }
+
+  // Both are "hosted" from here on.
+  if (config.allowRemoteTarget !== "true") {
+    throw new SeedTargetNotAllowedError(
+      "Refusing to seed: this target is a remote, hosted Supabase project, and " +
+        "SEED_ALLOW_REMOTE_TARGET is not set to \"true\". Prefer running `supabase start` and " +
+        "seeding the resulting local stack instead — see the README. If you specifically intend " +
+        "to seed a remote project, set SEED_ALLOW_REMOTE_TARGET=true and " +
+        "SEED_ALLOWED_SUPABASE_PROJECT_REF deliberately; see .env.example for what that can and " +
+        "cannot prove.",
     );
   }
 
@@ -188,22 +247,22 @@ export function assertSeedTargetIsAllowed(config: SeedTargetConfig): void {
     throw new SeedTargetNotAllowedError(
       "Refusing to seed: SEED_ALLOWED_SUPABASE_PROJECT_REF is not set to a valid Supabase " +
         "project ref. Set it yourself, deliberately, after independently confirming which " +
-        "project you intend to seed — see .env.example. (This message does not suggest a " +
-        "value on purpose: copying whatever is currently configured would defeat the point " +
-        "of this check if that configuration is itself wrong.)",
+        "project you intend to seed — see .env.example. (This message does not suggest a value " +
+        "on purpose: copying whatever is currently configured would defeat the point of this " +
+        "check if that configuration is itself wrong.)",
     );
   }
   const allowedRef = normalizeRef(config.allowedProjectRef);
 
-  if (authRef !== dbRef) {
+  if (api.ref !== db.ref) {
     throw new SeedTargetNotAllowedError(
       `Refusing to seed: the Auth/Storage project (from NEXT_PUBLIC_SUPABASE_URL) and the ` +
-        `database project (from DATABASE_URL, a ${dbKind} connection) do not match. Seeding ` +
-        "requires both to name the exact same Supabase project.",
+        `database project (from DATABASE_URL, a ${db.connectionKind} connection) do not match. ` +
+        "Seeding requires both to name the exact same Supabase project.",
     );
   }
 
-  if (authRef !== allowedRef) {
+  if (api.ref !== allowedRef) {
     throw new SeedTargetNotAllowedError(
       "Refusing to seed: the configured project does not match " +
         "SEED_ALLOWED_SUPABASE_PROJECT_REF. Re-check NEXT_PUBLIC_SUPABASE_URL, DATABASE_URL, " +
@@ -220,7 +279,8 @@ export function assertSeedTargetIsAllowed(config: SeedTargetConfig): void {
     if (blocked.includes(allowedRef)) {
       throw new SeedTargetNotAllowedError(
         "Refusing to seed: this project is listed in SEED_BLOCKED_SUPABASE_PROJECT_REFS. This " +
-          "blocklist is never overridden by SEED_ALLOWED_SUPABASE_PROJECT_REF agreeing with it.",
+          "blocklist is never overridden by SEED_ALLOWED_SUPABASE_PROJECT_REF or " +
+          "SEED_ALLOW_REMOTE_TARGET agreeing with it.",
       );
     }
   }
