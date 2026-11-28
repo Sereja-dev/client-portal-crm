@@ -4,20 +4,32 @@
  *
  * TRUST MODEL — read this before changing anything below. There are two
  * genuinely different paths here, with two genuinely different strengths
- * of guarantee. Conflating them is the mistake this file exists to avoid.
+ * of evidence. Conflating them is the mistake this file exists to avoid —
+ * and overstating either one is exactly as much a mistake as understating
+ * it.
  *
- * ── THE LOCAL PATH (a real guarantee) ──────────────────────────────────
+ * ── THE LOCAL PATH (rules out one specific mistake — not a guarantee) ──
  * If NEXT_PUBLIC_SUPABASE_URL *and* DATABASE_URL both resolve to a
  * loopback host (127.0.0.1, ::1, or "localhost" — see `isLoopbackHost`),
- * seeding is allowed unconditionally. This is not "the operator says it's
- * local" — a loopback address is, as a matter of network topology, not
- * reachable from outside this machine. No string an operator could type
- * makes a loopback connection reach a remote database instead. That's a
- * structural fact, not a claim, and it's the only check in this file that
- * actually earns the word "guarantee." This is also the repository's own
+ * seeding is allowed unconditionally. This is the repository's own
  * documented local-development path: `supabase/config.toml` configures
  * the Supabase CLI's local stack at exactly these ports (API 54321, DB
  * 54322) — `supabase start` is what a developer runs to get both.
+ *
+ * Be precise about what "loopback" actually rules out: it means this
+ * configuration is not a direct remote connection string — the single
+ * most common way this guard's predecessor could have been pointed at
+ * Production by accident (a copy-pasted or stale hosted URL). It does
+ * NOT mean, and this file cannot verify, that nothing is listening on
+ * that loopback port and silently forwarding every connection to a
+ * remote host — an SSH tunnel, a port-forward, or a local proxy can bind
+ * 127.0.0.1 and relay everything behind it to anywhere, including
+ * Production, and from inside this process a tunneled loopback
+ * connection is indistinguishable from a genuinely local one. There is
+ * no reliable way to detect that from here, and this file does not
+ * pretend to. If you are running such a tunnel or proxy, this check does
+ * not protect you — never point one at Production and then "seed
+ * locally" through it.
  *
  * ── THE REMOTE PATH (consistency only, never proof) ────────────────────
  * If both targets are hosted (a real *.supabase.co project), seeding
@@ -79,8 +91,10 @@ function tryParseUrl(value: string | undefined): URL | null {
  * hostname "localhost". Deliberately excludes private-network addresses
  * (e.g. 10.x/172.16-31.x/192.168.x LAN IPs) and anything else that merely
  * "looks like" local development: those are reachable from other devices
- * on the same network and are not the structural guarantee this check
- * relies on.
+ * on the same network, which a genuine loopback address is not — see this
+ * file's header comment for what that distinction does and does not
+ * prove (it rules out a direct remote connection string, not a tunnel or
+ * proxy sitting on the loopback port).
  */
 function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
