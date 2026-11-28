@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FormLabel } from "@/components/ui/form-field";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
+import { GoogleSignInButton } from "@/components/auth/google-sign-in-button";
 import type { ValidSignupInvitation } from "@/lib/invitations/resolve-signup-invitation";
 import type { AuthActionState } from "@/types";
 
@@ -15,6 +16,7 @@ const initialState: AuthActionState = { error: null };
 export function SignupForm({
   redirectTo,
   invitation,
+  googleAuthEnabled = false,
 }: {
   redirectTo?: string;
   /**
@@ -30,11 +32,23 @@ export function SignupForm({
    * re-validate.
    */
   invitation?: ValidSignupInvitation | null;
+  /** Google staff sign-in/sign-up rollout gate — see src/lib/auth/google-auth-enabled.ts. */
+  googleAuthEnabled?: boolean;
 }) {
   const [state, formAction, pending] = useActionState(signup, initialState);
 
   return (
-    <form action={formAction} className="space-y-4">
+    <div className="space-y-4">
+      {googleAuthEnabled && (
+        <>
+          <GoogleSignInButton from="signup" redirectTo={redirectTo} invitation={invitation} />
+          <div className="relative py-1 text-center">
+            <div className="border-border-subtle absolute inset-0 top-1/2 border-t" aria-hidden="true" />
+            <span className="bg-surface text-text-muted relative px-2 text-xs uppercase">or</span>
+          </div>
+        </>
+      )}
+      <form action={formAction} className="space-y-4">
       {redirectTo && <input type="hidden" name="redirectTo" value={redirectTo} />}
       {invitation && <input type="hidden" name="invitationToken" value={invitation.token} />}
 
@@ -137,6 +151,7 @@ export function SignupForm({
           Sign in
         </Link>
       </p>
-    </form>
+      </form>
+    </div>
   );
 }

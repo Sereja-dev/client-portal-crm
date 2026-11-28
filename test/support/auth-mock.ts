@@ -180,6 +180,68 @@ export function consumeMockVerifyOtpConfig(): MockVerifyOtpConfig {
 }
 
 /**
+ * Google OAuth — the mocked equivalent of
+ * supabase.auth.exchangeCodeForSession(code), called by
+ * src/app/auth/callback/route.ts. "success" mirrors a real, valid
+ * authorization code: the caller is immediately authenticated, so it also
+ * sets this as the current mock auth user, the same "reflects a persisted
+ * session a subsequent getUser()/getOrCreateUser() call in the same
+ * request then reads back" behavior every sibling config here already
+ * has. "error" mirrors Supabase rejecting the exchange (expired/invalid
+ * code, PKCE verifier mismatch, provider error) — the callback route
+ * never surfaces this raw message to the user, only a fixed generic one,
+ * so tests assert on the route's own redirect behavior, not this string.
+ */
+export type MockExchangeCodeConfig =
+  | { kind: "success"; user: MockAuthUser & { email_confirmed_at?: string | null } }
+  | { kind: "error"; message: string };
+
+let mockExchangeCodeConfig: MockExchangeCodeConfig | null = null;
+
+export function setMockExchangeCodeConfig(config: MockExchangeCodeConfig): void {
+  mockExchangeCodeConfig = config;
+}
+
+/** Reads and clears the configured response — throws if a test invoked exchangeCodeForSession() without configuring one first. */
+export function consumeMockExchangeCodeConfig(): MockExchangeCodeConfig {
+  if (!mockExchangeCodeConfig) {
+    throw new Error(
+      "setMockExchangeCodeConfig(...) must be called before invoking a Route Handler that calls supabase.auth.exchangeCodeForSession().",
+    );
+  }
+  const config = mockExchangeCodeConfig;
+  mockExchangeCodeConfig = null;
+  return config;
+}
+
+/**
+ * Google OAuth — the mocked equivalent of supabase.auth.signInWithOAuth(),
+ * called by src/lib/auth/google-sign-in-action.ts. The real method never
+ * makes a network call (it only builds a URL), so "error" here only
+ * simulates this app's own code failing to build one, never a Supabase
+ * server rejection — see that module's own doc comment.
+ */
+export type MockOAuthSignInConfig = { kind: "success"; url: string } | { kind: "error"; message: string };
+
+let mockOAuthSignInConfig: MockOAuthSignInConfig | null = null;
+
+export function setMockOAuthSignInConfig(config: MockOAuthSignInConfig): void {
+  mockOAuthSignInConfig = config;
+}
+
+/** Reads and clears the configured response — throws if a test invoked signInWithOAuth() without configuring one first. */
+export function consumeMockOAuthSignInConfig(): MockOAuthSignInConfig {
+  if (!mockOAuthSignInConfig) {
+    throw new Error(
+      "setMockOAuthSignInConfig(...) must be called before invoking a Server Action that calls supabase.auth.signInWithOAuth().",
+    );
+  }
+  const config = mockOAuthSignInConfig;
+  mockOAuthSignInConfig = null;
+  return config;
+}
+
+/**
  * Sign-out scope hardening. Every supabase.auth.signOut() call now passes
  * an explicit scope at some call sites (`local`) and none at others
  * (defaulting to `global`) — this records exactly what each real,
@@ -207,6 +269,8 @@ export function resetAuthMock(): void {
   mockSignUpConfig = null;
   mockSignInConfig = null;
   mockVerifyOtpConfig = null;
+  mockExchangeCodeConfig = null;
+  mockOAuthSignInConfig = null;
   mockSignOutCalls = [];
   cookieStore.clear();
 }

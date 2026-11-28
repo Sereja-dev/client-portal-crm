@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { parseSearchParam, type RawSearchParams } from "@/lib/list-params";
 import { sanitizeRedirectPath } from "@/lib/safe-redirect";
 import { resolveValidSignupInvitation } from "@/lib/invitations/resolve-signup-invitation";
+import { isGoogleAuthEnabled } from "@/lib/auth/google-auth-enabled";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { SignupForm } from "./signup-form";
 
@@ -65,7 +66,7 @@ export default async function SignupPage({
           again below.
         </p>
       )}
-      <SignupForm redirectTo={redirectTo} invitation={invitation} />
+      <SignupForm redirectTo={redirectTo} invitation={invitation} googleAuthEnabled={isGoogleAuthEnabled()} />
     </AuthShell>
   );
 }

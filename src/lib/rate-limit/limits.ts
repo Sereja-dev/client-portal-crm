@@ -23,6 +23,17 @@ export const PORTAL_SIGNUP_LIMIT: RateLimitConfig = {
   windowMs: HOUR_MS,
 };
 
+// Google OAuth initiation (Continue with Google, staff signup/login) — per
+// IP, isolated from both SIGNUP_LIMIT and LOGIN_LIMIT. A deliberately
+// generous ceiling: each click here is a real outbound redirect to Google,
+// not a guessable credential check, but it still shouldn't be free to
+// hammer.
+export const GOOGLE_OAUTH_INITIATE_LIMIT: RateLimitConfig = {
+  scope: "google-oauth-initiate",
+  limit: 10,
+  windowMs: 15 * MINUTE_MS,
+};
+
 // Sale-Ready Phase B, PR1 (Password Recovery) — per IP, same reasoning and
 // same ceiling as LOGIN_LIMIT: this is the one unauthenticated,
 // abuse-prone surface in the whole flow (an attacker spamming "forgot

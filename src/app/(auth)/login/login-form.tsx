@@ -7,15 +7,33 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FormLabel } from "@/components/ui/form-field";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
+import { GoogleSignInButton } from "@/components/auth/google-sign-in-button";
 import type { AuthActionState } from "@/types";
 
 const initialState: AuthActionState = { error: null };
 
-export function LoginForm({ redirectTo }: { redirectTo?: string }) {
+export function LoginForm({
+  redirectTo,
+  googleAuthEnabled = false,
+}: {
+  redirectTo?: string;
+  /** Google staff sign-in/sign-up rollout gate — see src/lib/auth/google-auth-enabled.ts. */
+  googleAuthEnabled?: boolean;
+}) {
   const [state, formAction, pending] = useActionState(login, initialState);
 
   return (
-    <form action={formAction} className="space-y-4">
+    <div className="space-y-4">
+      {googleAuthEnabled && (
+        <>
+          <GoogleSignInButton from="login" redirectTo={redirectTo} />
+          <div className="relative py-1 text-center">
+            <div className="border-border-subtle absolute inset-0 top-1/2 border-t" aria-hidden="true" />
+            <span className="bg-surface text-text-muted relative px-2 text-xs uppercase">or</span>
+          </div>
+        </>
+      )}
+      <form action={formAction} className="space-y-4">
       {redirectTo && <input type="hidden" name="redirectTo" value={redirectTo} />}
       <div>
         <FormLabel htmlFor="email" required>
@@ -67,6 +85,7 @@ export function LoginForm({ redirectTo }: { redirectTo?: string }) {
           Create account
         </Link>
       </p>
-    </form>
+      </form>
+    </div>
   );
 }

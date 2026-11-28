@@ -6,6 +6,8 @@ import {
   consumeMockSignUpConfig,
   consumeMockSignInConfig,
   consumeMockVerifyOtpConfig,
+  consumeMockExchangeCodeConfig,
+  consumeMockOAuthSignInConfig,
   mockCookies,
   recordMockSignOutCall,
   type MockSignOutCall,
@@ -171,6 +173,33 @@ vi.mock("@/lib/supabase/server", () => ({
           data: { user: config.user, session: { access_token: "mock-session-token" } },
           error: null,
         };
+      },
+      // Google OAuth — see setMockExchangeCodeConfig()'s own doc comment
+      // for what each configured "kind" simulates. Used by
+      // src/app/auth/callback/route.ts.
+      async exchangeCodeForSession() {
+        const config = consumeMockExchangeCodeConfig();
+        if (config.kind === "error") {
+          return { data: { user: null, session: null }, error: { message: config.message } };
+        }
+        const user = { ...config.user, user_metadata: config.user.user_metadata ?? {} };
+        // Mirrors the real SSR client persisting a session cookie that a
+        // subsequent getUser()/getOrCreateUser() call in the same request
+        // then reads back.
+        setMockAuthUser(user);
+        return {
+          data: { user, session: { access_token: "mock-session-token" } },
+          error: null,
+        };
+      },
+      // Google OAuth — see setMockOAuthSignInConfig()'s own doc comment.
+      // Used by src/lib/auth/google-sign-in-action.ts.
+      async signInWithOAuth() {
+        const config = consumeMockOAuthSignInConfig();
+        if (config.kind === "error") {
+          return { data: { provider: "google", url: null }, error: { message: config.message } };
+        }
+        return { data: { provider: "google", url: config.url }, error: null };
       },
     },
   }),
