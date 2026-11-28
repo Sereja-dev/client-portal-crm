@@ -5,6 +5,7 @@ import { PrismaClient } from "../src/generated/prisma/client";
 import { ensureDemoOrganization, ensureMembership } from "./seed-organization";
 import { seedCollaborationDemo } from "./seed-collaboration";
 import { calculateInvoiceTotals } from "../src/lib/invoices/calculations";
+import { assertSeedTargetIsAllowed } from "./seed-guard";
 
 const prisma = new PrismaClient({
   adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
@@ -451,6 +452,11 @@ async function seedPortalDemo(clientId: string): Promise<void> {
 }
 
 async function main() {
+  assertSeedTargetIsAllowed(
+    process.env.NEXT_PUBLIC_SUPABASE_URL,
+    process.env.SEED_ALLOWED_SUPABASE_PROJECT_REF,
+  );
+
   console.log(`Seeding with demo password: ${DEMO_PASSWORD}\n`);
 
   const [primaryAuth, secondaryAuth] = await Promise.all([
