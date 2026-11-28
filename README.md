@@ -10,13 +10,16 @@ This README previously published a shared staff/Client Portal login
 (`demo@clientportal.dev` and related accounts) directly against this
 project's own Production deployment and database. That has been retired —
 publishing a publicly-writable login into the same database real users
-depend on isn't something this project does.
+depend on isn't something this project does. **Removing those credentials
+from this file does not revoke them or remove them from Git history, any
+fork, or any existing clone** — anyone who already has a copy of this
+repository from before this change still has them.
 
 To see the product populated with realistic sample data, run it against
 your **own** Supabase project instead:
 
 1. Follow [Setup](#setup) and [Environment variables](#environment-variables) to point `.env` at your own project.
-2. Run `npm run db:seed` (`prisma/seed.ts`). It creates a fully worked demo organization — clients, projects, tasks, invoices, comments, notifications, and a Client Portal login — entirely inside whatever project your own `.env` points at, and prints the login it created to your own terminal. A safety guard (`SEED_ALLOWED_SUPABASE_PROJECT_REF`, see `.env.example`) makes the script refuse to run unless you've explicitly confirmed which project you're seeding.
+2. Run `npm run db:seed` (`prisma/seed.ts`). It creates a fully worked demo organization — clients, projects, tasks, invoices, comments, notifications, and a Client Portal login — entirely inside whatever project your own `.env` points at, and prints the login it created to your own terminal. A safety guard (`prisma/seed-guard.ts`) checks that `NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL`, and an explicit `SEED_ALLOWED_SUPABASE_PROJECT_REF` all independently agree on the same project before anything is written, and refuses to run otherwise — see `.env.example` for the exact variables and their limits.
 
 A separate, public, read-only guided preview (fictional sample data, no backend, no account required) is being prepared for the marketing site — not yet published.
 
@@ -192,7 +195,7 @@ Full detail (including exactly where to find each value and what happens if an o
 |---|---|---|
 | Database | `DATABASE_URL`, `DIRECT_URL` | Supabase connection strings — pooled vs. direct, see below |
 | Supabase | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Service role key is server-only — used for seeding and Storage |
-| Seeding | `SEED_ALLOWED_SUPABASE_PROJECT_REF` | Required only by `npm run db:seed` — a safety guard, not a Supabase setting; see [Database setup](#database-setup-prisma) |
+| Seeding | `SEED_ALLOWED_SUPABASE_PROJECT_REF`, `SEED_BLOCKED_SUPABASE_PROJECT_REFS` | Required/optional only for `npm run db:seed` — safety guards, not Supabase settings; see [Database setup](#database-setup-prisma) |
 | Email | `RESEND_API_KEY`, `INVITATION_FROM_EMAIL` | Optional — invitations fall back to a copyable link if unset |
 | App | `APP_BASE_URL`, `CRON_SECRET` | Base URL for email links; secret required by the two cron routes |
 | Platform branding/legal | `PLATFORM_NAME`, `PLATFORM_TAGLINE`, `PLATFORM_LOGO_URL`, `PLATFORM_FAVICON_URL`, `PLATFORM_LEGAL_NAME`, `PLATFORM_LEGAL_ADDRESS`, `PLATFORM_SUPPORT_EMAIL`, `PLATFORM_JURISDICTION`, `PLATFORM_BILLING_EMAIL`, `PLATFORM_REPLY_TO_EMAIL` | All optional, white-label the product's own identity/legal pages |
@@ -237,7 +240,7 @@ The full data model lives in `prisma/schema.prisma` — Organizations/Membership
 
    **This is for a local/fresh database only.** For the real Production database, never run a plain `npx prisma migrate status`/`migrate deploy` — `prisma.config.ts` only auto-loads a bare `.env`, never `.env.production.db.local` (the canonical local file for real Production credentials — see the [Deployment](#deployment-vercel) section below), so a plain invocation can silently read stale credentials instead of failing loudly. Use `npm run prisma:prod:status` / `npm run prisma:prod:deploy` instead — see below.
 
-2. **(Optional) Seed demo data.** Requires `SUPABASE_SERVICE_ROLE_KEY` and `SEED_ALLOWED_SUPABASE_PROJECT_REF` to be set (see [Environment variables](#environment-variables) and `.env.example`) — the seed script (`prisma/seed.ts`) creates three real Supabase Auth accounts (two staff, one Client Portal contact), a real Organization with both staff accounts as Members of it, and fills it with realistic clients, projects, tasks, invoices, comments, and notifications — already connected, so the very first login lands on a populated dashboard rather than an empty workspace. It refuses to run unless `SEED_ALLOWED_SUPABASE_PROJECT_REF` matches the project `NEXT_PUBLIC_SUPABASE_URL` actually points at — see [Live demo](#live-demo) above for why:
+2. **(Optional) Seed demo data.** Requires `SUPABASE_SERVICE_ROLE_KEY` and `SEED_ALLOWED_SUPABASE_PROJECT_REF` to be set (see [Environment variables](#environment-variables) and `.env.example`) — the seed script (`prisma/seed.ts`) creates three real Supabase Auth accounts (two staff, one Client Portal contact), a real Organization with both staff accounts as Members of it, and fills it with realistic clients, projects, tasks, invoices, comments, and notifications — already connected, so the very first login lands on a populated dashboard rather than an empty workspace. Before any of that, `prisma/seed-guard.ts` independently resolves the Supabase project named by `NEXT_PUBLIC_SUPABASE_URL` and the one named by `DATABASE_URL` and refuses to run unless both agree with each other *and* with `SEED_ALLOWED_SUPABASE_PROJECT_REF` — set deliberately by you, not copied from whatever's currently configured. This catches the two values disagreeing with each other; it cannot by itself prove the agreed-upon project isn't Production — see [Live demo](#live-demo) above:
 
    ```bash
    npm run db:seed

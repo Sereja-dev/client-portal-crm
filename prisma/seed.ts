@@ -452,10 +452,12 @@ async function seedPortalDemo(clientId: string): Promise<void> {
 }
 
 async function main() {
-  assertSeedTargetIsAllowed(
-    process.env.NEXT_PUBLIC_SUPABASE_URL,
-    process.env.SEED_ALLOWED_SUPABASE_PROJECT_REF,
-  );
+  assertSeedTargetIsAllowed({
+    supabaseApiUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    databaseUrl: process.env.DATABASE_URL,
+    allowedProjectRef: process.env.SEED_ALLOWED_SUPABASE_PROJECT_REF,
+    blockedProjectRefs: process.env.SEED_BLOCKED_SUPABASE_PROJECT_REFS,
+  });
 
   console.log(`Seeding with demo password: ${DEMO_PASSWORD}\n`);
 
