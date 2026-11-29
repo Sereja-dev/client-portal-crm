@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { Role } from "@/generated/prisma/enums";
 import CompleteGoogleSignupPage from "@/app/(auth)/signup/complete/page";
 import { completeGoogleSignup } from "@/app/(auth)/signup/complete/actions";
+import { acceptInvitationAction } from "@/app/invite/[token]/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { testEmail } from "../../support/run-id";
 import { TEST_EMAIL_DOMAIN } from "../../support/env";
@@ -42,6 +43,7 @@ const initialState: AuthActionState = { error: null };
 describe("Google staff sign-up completion screen", () => {
   let fixtures: TestFixtures;
   const createdUserIds: string[] = [];
+  const createdInvitationIds: string[] = [];
 
   beforeAll(async () => {
     fixtures = await seedTestData();
@@ -54,6 +56,7 @@ describe("Google staff sign-up completion screen", () => {
   });
 
   afterAll(async () => {
+    await prisma.invitation.deleteMany({ where: { id: { in: createdInvitationIds } } });
     const memberships = await prisma.membership.findMany({
       where: { userId: { in: createdUserIds } },
       select: { organizationId: true },
@@ -263,5 +266,115 @@ describe("Google staff sign-up completion screen", () => {
     expect(memberships).toHaveLength(0);
     const spuriousOrg = await prisma.organization.findFirst({ where: { name: "Doomed Workspace" } });
     expect(spuriousOrg).toBeNull();
+  });
+
+  // Google Auth Review Correction 2 — sequential-ordering coverage for the
+  // cross-path race between Google completion and invitation acceptance
+  // identified by the independent review. Both real functions
+  // (completeGoogleSignup, acceptInvitationAction) are exercised, run one
+  // after the other rather than truly simultaneously — this app's shared
+  // integration Prisma client is capped to a single connection
+  // (src/lib/prisma.ts, PGLITE_TEST_DB: { max: 1 }), so a genuinely
+  // concurrent, two-connection interleaving cannot be produced through it
+  // (an attempt to force one via two independent raw connections directly
+  // against the underlying PGlite instance hung rather than interleaving —
+  // see the final report for that result and why it is not treated as
+  // proof in either direction here). What these tests DO establish: given
+  // the shared lockUserForMembershipProvisioning() both paths now
+  // acquire, each of the two orderings a real interleaving could resolve
+  // into produces the correct outcome — never a duplicate organization,
+  // and legitimate multi-organization membership still works.
+  it("Google Auth Review Correction 2 — invitation accepted first, Google completion attempted after: no personal organization is created", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`race-invite-first-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    const inviteTargetOrg = await prisma.organization.create({
+      data: { name: "Race Invite Target", slug: `race-invite-target-${randomUUID().slice(0, 8)}` },
+    });
+    const invitation = await prisma.invitation.create({
+      data: {
+        organizationId: inviteTargetOrg.id,
+        email,
+        role: Role.MEMBER,
+        token: randomUUID(),
+        status: "PENDING",
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        invitedById: fixtures.owner.id,
+      },
+    });
+    createdInvitationIds.push(invitation.id);
+
+    setMockAuthUser({ id: userId, email });
+
+    await expect(acceptInvitationAction(invitation.token)).rejects.toBeInstanceOf(RedirectSignal);
+
+    const membershipsAfterAccept = await prisma.membership.findMany({ where: { userId } });
+    expect(membershipsAfterAccept).toHaveLength(1);
+    expect(membershipsAfterAccept[0]?.organizationId).toBe(inviteTargetOrg.id);
+
+    // The exact scenario the review flagged: Google completion attempted
+    // for this same identity after the invitation has already been
+    // accepted. With the shared lock, its own authoritative check (inside
+    // the locked transaction) correctly sees the now-committed membership
+    // and creates nothing.
+    let caught: unknown;
+    try {
+      await completeGoogleSignup(initialState, completeForm("Should Never Exist", "/dashboard"));
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RedirectSignal);
+
+    const membershipsAfterGoogle = await prisma.membership.findMany({ where: { userId } });
+    expect(membershipsAfterGoogle).toHaveLength(1);
+    expect(membershipsAfterGoogle[0]?.organizationId).toBe(inviteTargetOrg.id);
+    const spuriousOrg = await prisma.organization.findFirst({ where: { name: "Should Never Exist" } });
+    expect(spuriousOrg).toBeNull();
+  });
+
+  it("Google Auth Review Correction 2 — Google completion first, then a legitimate invitation to a different organization is still accepted (multi-org membership preserved)", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`race-google-first-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+
+    let caught: unknown;
+    try {
+      await completeGoogleSignup(initialState, completeForm("Legit Personal Workspace", "/dashboard"));
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RedirectSignal);
+
+    const personalMembership = await prisma.membership.findFirst({ where: { userId, role: Role.OWNER } });
+    expect(personalMembership).not.toBeNull();
+    const personalOrgId = personalMembership!.organizationId;
+
+    const secondOrg = await prisma.organization.create({
+      data: { name: "Race Second Org", slug: `race-second-org-${randomUUID().slice(0, 8)}` },
+    });
+    const invitation = await prisma.invitation.create({
+      data: {
+        organizationId: secondOrg.id,
+        email,
+        role: Role.MEMBER,
+        token: randomUUID(),
+        status: "PENDING",
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        invitedById: fixtures.owner.id,
+      },
+    });
+    createdInvitationIds.push(invitation.id);
+
+    // A real, legitimate second membership for an identity that already
+    // has a personal organization must still succeed — the lock serializes
+    // the two writes against each other, it must never prohibit this.
+    await expect(acceptInvitationAction(invitation.token)).rejects.toBeInstanceOf(RedirectSignal);
+
+    const membershipsAfter = await prisma.membership.findMany({ where: { userId } });
+    expect(membershipsAfter).toHaveLength(2);
+    expect(membershipsAfter.map((m) => m.organizationId).sort()).toEqual(
+      [personalOrgId, secondOrg.id].sort(),
+    );
   });
 });

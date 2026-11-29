@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { Role } from "@/generated/prisma/enums";
 import { prisma } from "@/lib/prisma";
 import { createClient } from "@/lib/supabase/server";
-import { getOrCreateUser, setActiveOrganization } from "@/lib/current-user";
+import { getOrCreateUser, setActiveOrganization, lockUserForMembershipProvisioning } from "@/lib/current-user";
 import { withToast } from "@/lib/toast-url";
 import { createActivity } from "@/lib/activity/create-activity";
 import { deliverNotificationEmails } from "@/lib/notifications/email/deliver-notification-email";
@@ -117,6 +117,17 @@ export async function acceptInvitationAction(
   let notificationIds: string[];
   try {
     notificationIds = await prisma.$transaction(async (tx) => {
+      // Google Auth Review Correction 2 — acquired first, before any
+      // read/write below, and shared with
+      // createPersonalOrganizationAndMembership (src/lib/current-user.ts):
+      // without this, a concurrent Google-completion attempt for the same
+      // user could observe "no membership yet" and create a spurious
+      // personal organization while THIS transaction commits the real
+      // invited membership in between. See
+      // lockUserForMembershipProvisioning's own doc comment for the full
+      // race this closes and the lock-ordering/deadlock analysis.
+      await lockUserForMembershipProvisioning(tx, user.id);
+
       // Re-read and re-validate inside the transaction to close the gap
       // between the checks above and this write (e.g. a concurrent cancel
       // or a second tab racing the same accept).

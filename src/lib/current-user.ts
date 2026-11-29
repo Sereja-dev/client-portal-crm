@@ -150,6 +150,60 @@ async function uniqueOrganizationSlug(
 type ProvisioningUser = { id: string; name: string; email: string };
 
 /**
+ * Google Auth Review Correction 2 — per-user Postgres advisory lock shared
+ * by EVERY writer of this user's own staff Membership rows that must be
+ * serialized against each other, not just the Google-completion path.
+ *
+ * Correction 1 (the pg_advisory_xact_lock originally added directly inside
+ * createPersonalOrganizationAndMembership's transaction below) only
+ * serialized Google-completion attempts against OTHER Google-completion
+ * attempts for the same user — it did nothing against
+ * acceptInvitationAction's own, separate transaction
+ * (src/app/invite/[token]/actions.ts), which grants a Membership via
+ * `tx.membership.upsert(...)` and never took any lock at all. Under real
+ * Postgres read-committed isolation, that gap is real: Google-completion's
+ * own "does a membership already exist" check could observe none, while
+ * invitation-acceptance's entirely separate, unlocked transaction commits
+ * a membership for the same user in between that check and
+ * Google-completion's own commit — leaving the user with both the
+ * legitimately invited membership AND a spurious personal organization.
+ * (Traced from code and Postgres transaction semantics; not reproduced
+ * against a real multi-connection Postgres — see this correction's own
+ * test file doc comments for exactly what is and isn't established.)
+ *
+ * Centralizing the lock key here, rather than letting each call site
+ * build its own hashtextextended() string, is deliberate: two independently
+ * typed key strings that are SUPPOSED to be identical are exactly the kind
+ * of thing that silently drifts apart in a later edit — this makes that
+ * class of mistake a compile-time import, not a stringly-typed coincidence.
+ * Every caller must acquire this INSIDE its own transaction, as close to
+ * the first statement as practical, and must re-run its own authoritative
+ * existence check AFTER acquiring it — acquiring the lock and then trusting
+ * an existence check done before acquiring it defeats the whole point.
+ *
+ * Lock ordering / deadlock analysis: this is the ONLY advisory lock either
+ * participating transaction (createPersonalOrganizationAndMembership below,
+ * acceptInvitationAction) ever takes — neither calls into
+ * src/lib/billing/enforcement.ts's organization-scoped capacity locks or
+ * src/lib/permissions/management.ts's role-scoped lock, so there is no
+ * cycle to analyze between this lock and those: two different lock types
+ * can only deadlock if some transaction takes both in one order while
+ * another takes them in the reverse order, which cannot happen here since
+ * neither of these two transactions ever takes a second lock. Keyed
+ * strictly by userId (never organizationId or anything broader), so a
+ * request for one user can never block behind a lock held for a different
+ * user's concurrent request. `pg_advisory_xact_lock` is also reentrant
+ * within one session, so there is no self-deadlock risk even if a future
+ * caller ends up acquiring it twice in the same transaction.
+ */
+export async function lockUserForMembershipProvisioning(
+  tx: Prisma.TransactionClient,
+  userId: string,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${userId} || ':' || 'membership-provisioning', 0))`;
+}
+
+/**
  * The one transaction body every getOrCreateOrganizationId() attempt runs
  * — extracted only so Stability Correction F1's bounded single retry
  * (below) can invoke the exact same logic a second time without
@@ -160,22 +214,11 @@ async function createPersonalOrganizationAndMembership(
   trimmedPreferredName: string | undefined,
 ): Promise<string> {
   return prisma.$transaction(async (tx) => {
-    // Google Auth Review Correction 1 — pg_advisory_xact_lock, keyed per
-    // user, is the actual fix for the race this transaction would
-    // otherwise be exposed to: under Postgres's default read-committed
-    // isolation, "check for an existing membership, then insert one if
-    // none exists" gives NO protection against two concurrent calls for
-    // the SAME user both reading "none exists" and both committing a new
-    // Organization — the exact class of bug
-    // src/lib/billing/enforcement.ts's lockOrganizationForCapacityCheck
-    // already documents and fixes for capacity checks. Acquired as this
-    // transaction's first statement; transaction-scoped (`_xact_`), so it
-    // is released automatically on commit or rollback. With this lock
-    // held, a second concurrent attempt for the same user blocks until
-    // the first fully commits or rolls back, so its own membership check
-    // below always observes the first attempt's already-committed
-    // outcome.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${user.id} || ':' || 'personal-organization', 0))`;
+    // See lockUserForMembershipProvisioning's own doc comment above for
+    // exactly what this does and does not protect against, and why it
+    // must be shared with acceptInvitationAction rather than kept as its
+    // own locally-built key.
+    await lockUserForMembershipProvisioning(tx, user.id);
 
     // Google Auth Review Correction 1 — checks for ANY existing
     // membership, not only an OWNER one: a caller must never create a
