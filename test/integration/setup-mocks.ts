@@ -8,6 +8,7 @@ import {
   consumeMockVerifyOtpConfig,
   consumeMockExchangeCodeConfig,
   consumeMockOAuthSignInConfig,
+  recordMockOAuthSignInCall,
   mockCookies,
   recordMockSignOutCall,
   type MockSignOutCall,
@@ -194,7 +195,8 @@ vi.mock("@/lib/supabase/server", () => ({
       },
       // Google OAuth — see setMockOAuthSignInConfig()'s own doc comment.
       // Used by src/lib/auth/google-sign-in-action.ts.
-      async signInWithOAuth() {
+      async signInWithOAuth(params: { options?: { redirectTo?: string } }) {
+        recordMockOAuthSignInCall({ redirectTo: params?.options?.redirectTo });
         const config = consumeMockOAuthSignInConfig();
         if (config.kind === "error") {
           return { data: { provider: "google", url: null }, error: { message: config.message } };

@@ -242,6 +242,25 @@ export function consumeMockOAuthSignInConfig(): MockOAuthSignInConfig {
 }
 
 /**
+ * Invitation Context Preservation correction — records the `redirectTo`
+ * this app's own signInWithGoogle() actually passed to
+ * supabase.auth.signInWithOAuth(), so a test can assert what ended up on
+ * the callback URL (e.g. whether `invitationToken` was correctly carried
+ * through) instead of only asserting that the call happened at all.
+ */
+export type MockOAuthSignInCall = { redirectTo?: string };
+
+let mockOAuthSignInCalls: MockOAuthSignInCall[] = [];
+
+export function recordMockOAuthSignInCall(call: MockOAuthSignInCall): void {
+  mockOAuthSignInCalls.push(call);
+}
+
+export function getMockOAuthSignInCalls(): MockOAuthSignInCall[] {
+  return mockOAuthSignInCalls;
+}
+
+/**
  * Sign-out scope hardening. Every supabase.auth.signOut() call now passes
  * an explicit scope at some call sites (`local`) and none at others
  * (defaulting to `global`) — this records exactly what each real,
@@ -271,6 +290,7 @@ export function resetAuthMock(): void {
   mockVerifyOtpConfig = null;
   mockExchangeCodeConfig = null;
   mockOAuthSignInConfig = null;
+  mockOAuthSignInCalls = [];
   mockSignOutCalls = [];
   cookieStore.clear();
 }

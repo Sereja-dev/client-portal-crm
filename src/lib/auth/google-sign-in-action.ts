@@ -47,6 +47,25 @@ function getAppBaseUrl(): string {
  * way to carry same-origin state through the provider hop, not a custom
  * or fragile mechanism.
  *
+ * Invitation Context Preservation correction — a token that WAS supplied
+ * but no longer re-validates (expired/revoked/accepted/invalid in the
+ * moment between the page's own display-only lookup and this submission)
+ * is an error, never a silent fallback into a contextless standalone
+ * Google sign-up. This mirrors src/app/(auth)/signup/actions.ts's own
+ * signup() — the established, authoritative rule for exactly this
+ * situation on the existing email/password path (`if (invitationTokenRaw
+ * && !invitation) return { error: "..." }`) — which this function had not
+ * previously replicated. Without this, a person who explicitly followed a
+ * staff invitation link could silently lose that context the moment their
+ * invitation happened to go stale right as they clicked "Continue with
+ * Google," and would be carried through to /signup/complete as if they
+ * were a brand-new standalone user, with no indication anything went
+ * wrong. A visitor who never had any invitation context at all (the bare
+ * /signup or /login page, no token in the URL) is unaffected — this app
+ * has no automatic "look up pending invitations by email" behavior
+ * anywhere, for either the email/password or the Google path, and adding
+ * one here would be a new product behavior, not a fix for this gap.
+ *
  * Never requests any Google scope beyond the provider default (no
  * `options.scopes` is passed) — this app only needs an authenticated
  * identity, never Google Drive/Calendar/etc. access, and never persists
@@ -101,6 +120,10 @@ export async function signInWithGoogle(
 
   const invitationTokenRaw = String(formData.get("invitationToken") ?? "").trim();
   const invitation = invitationTokenRaw ? await resolveValidSignupInvitation(invitationTokenRaw) : null;
+
+  if (invitationTokenRaw && !invitation) {
+    return { error: "This invitation is no longer available. Please refresh and try again." };
+  }
 
   const callbackParams = new URLSearchParams({ next: redirectTo, from });
   if (invitation) {
