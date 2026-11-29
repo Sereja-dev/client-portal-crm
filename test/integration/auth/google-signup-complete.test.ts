@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { Role } from "@/generated/prisma/enums";
 import CompleteGoogleSignupPage from "@/app/(auth)/signup/complete/page";
@@ -50,6 +50,7 @@ describe("Google staff sign-up completion screen", () => {
   afterEach(() => {
     resetAuthMock();
     resetNavigationMock();
+    vi.restoreAllMocks();
   });
 
   afterAll(async () => {
@@ -84,6 +85,57 @@ describe("Google staff sign-up completion screen", () => {
     setMockAuthUser({ id: fixtures.owner.id, email: fixtures.owner.email });
 
     await expect(renderCompletePage("/dashboard")).rejects.toBeInstanceOf(RedirectSignal);
+  });
+
+  it("Google Auth Review Correction 1 — redirects straight to `next` for an existing MEMBER, never showing the form", async () => {
+    // fixtures.member has a non-owner MEMBER membership in fixtures.orgA.
+    setMockAuthUser({ id: fixtures.member.id, email: fixtures.member.email });
+
+    await expect(renderCompletePage("/dashboard")).rejects.toBeInstanceOf(RedirectSignal);
+  });
+
+  it("Google Auth Review Correction 1 — redirects straight to `next` for an existing ADMIN, never showing the form", async () => {
+    // fixtures.admin has a non-owner ADMIN membership in fixtures.orgA.
+    setMockAuthUser({ id: fixtures.admin.id, email: fixtures.admin.email });
+
+    await expect(renderCompletePage("/dashboard")).rejects.toBeInstanceOf(RedirectSignal);
+  });
+
+  it("Google Auth Review Correction 1 — directly submitting the completion action as an existing MEMBER never creates a second organization", async () => {
+    // Exercises the mutation boundary itself (completeGoogleSignup), not
+    // just the page's GET-time check — e.g. a direct POST/replay by a user
+    // who already has staff membership, bypassing the page entirely.
+    setMockAuthUser({ id: fixtures.member.id, email: fixtures.member.email });
+
+    let caught: unknown;
+    try {
+      await completeGoogleSignup(initialState, completeForm("Should Never Exist", "/dashboard"));
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RedirectSignal);
+
+    const membershipsAfter = await prisma.membership.findMany({ where: { userId: fixtures.member.id } });
+    expect(membershipsAfter).toHaveLength(1);
+    expect(membershipsAfter[0]?.organizationId).toBe(fixtures.orgA.id);
+    const spuriousOrg = await prisma.organization.findFirst({ where: { name: "Should Never Exist" } });
+    expect(spuriousOrg).toBeNull();
+  });
+
+  it("Google Auth Review Correction 1 — directly submitting the completion action as an existing ADMIN never creates a second organization", async () => {
+    setMockAuthUser({ id: fixtures.admin.id, email: fixtures.admin.email });
+
+    let caught: unknown;
+    try {
+      await completeGoogleSignup(initialState, completeForm("Should Never Exist Either", "/dashboard"));
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RedirectSignal);
+
+    const membershipsAfter = await prisma.membership.findMany({ where: { userId: fixtures.admin.id } });
+    expect(membershipsAfter).toHaveLength(1);
+    expect(membershipsAfter[0]?.organizationId).toBe(fixtures.orgA.id);
   });
 
   it("creates exactly one Organization, one OWNER Membership, and a Free Subscription with the requested name", async () => {
@@ -162,13 +214,54 @@ describe("Google staff sign-up completion screen", () => {
       }
     };
 
-    // Two "tabs" racing the same completion — getOrCreateOrganizationId's
-    // own existing transaction + unique-constraint + P2002-retry handles
-    // this exactly like any other concurrent first-login provisioning race
-    // already covered elsewhere in this suite.
+    // Two "tabs" racing the same completion. IMPORTANT — what this actually
+    // exercises: src/lib/prisma.ts configures the pg Pool with `max: 1` in
+    // the PGlite test environment (PGlite's own socket server cannot serve
+    // more than one connection at a time), so these two calls are queued
+    // onto a single physical connection rather than genuinely racing two
+    // independent Postgres transactions the way two real browser tabs
+    // against a real connection pool would. This proves the application-
+    // level idempotency (the any-membership check + unique-constraint +
+    // P2002 retry in getOrCreateOrganizationId) gives the right result when
+    // invoked twice in quick succession — it does NOT by itself prove
+    // behavior under a genuine two-connection database race. The real
+    // protection for that case is the pg_advisory_xact_lock added directly
+    // to createPersonalOrganizationAndMembership's transaction (see
+    // src/lib/current-user.ts) — not re-verified here against a true
+    // multi-connection Postgres, which this test environment cannot
+    // provide; see the final report for what remains unverified.
     await Promise.all([attempt(), attempt()]);
 
     const memberships = await prisma.membership.findMany({ where: { userId, role: Role.OWNER } });
     expect(memberships).toHaveLength(1);
+  });
+
+  it("Google Auth Review Correction 1 — a provisioning failure returns a generic, retryable message and creates nothing", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-failure-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    // Pre-create the User row directly (bypassing getOrCreateUser's own
+    // provisionUser() path, which uses its own, unrelated $transaction call
+    // for the User/SignupAttempt pair) so the single mocked rejection below
+    // is consumed by exactly the transaction under test —
+    // createPersonalOrganizationAndMembership's — and nothing else.
+    await prisma.user.create({ data: { id: userId, email, name: "Failure Test" } });
+    setMockAuthUser({ id: userId, email });
+
+    // Simulated application-level rejection, no real DB interaction — the
+    // same vi.spyOn(prisma, "$transaction") convention already used
+    // elsewhere in this suite (see
+    // test/integration/prisma-transaction-recovery.test.ts).
+    vi.spyOn(prisma, "$transaction").mockRejectedValueOnce(new Error("simulated provisioning failure, no real DB involved"));
+
+    const result = await completeGoogleSignup(initialState, completeForm("Doomed Workspace", "/dashboard"));
+
+    expect(result.error).toBe("We couldn't set up your workspace. Please try again.");
+    expect(result.error).not.toContain("simulated provisioning failure");
+
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+    const spuriousOrg = await prisma.organization.findFirst({ where: { name: "Doomed Workspace" } });
+    expect(spuriousOrg).toBeNull();
   });
 });

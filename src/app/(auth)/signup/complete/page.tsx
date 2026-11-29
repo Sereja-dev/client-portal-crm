@@ -1,7 +1,5 @@
 import { redirect } from "next/navigation";
-import { Role } from "@/generated/prisma/enums";
-import { prisma } from "@/lib/prisma";
-import { getOrCreateUser } from "@/lib/current-user";
+import { getOrCreateUser, hasAnyStaffMembership } from "@/lib/current-user";
 import { sanitizeRedirectPath } from "@/lib/safe-redirect";
 import { parseSearchParam, type RawSearchParams } from "@/lib/list-params";
 import { AuthShell } from "@/components/auth/auth-shell";
@@ -18,9 +16,14 @@ import { CompleteSignupForm } from "./complete-signup-form";
  * after already completing: getOrCreateUser() re-establishes who this
  * session actually is (and still redirects to /login if the session is
  * gone, or to /portal if this identity is a Client Portal one — both
- * existing, unchanged behaviors, never duplicated here), and the OWNER
- * Membership check below sends anyone who already has a workspace
- * straight to `next` instead of showing the form again.
+ * existing, unchanged behaviors, never duplicated here), and the
+ * Membership check below sends anyone who already has a workspace —
+ * owner, admin, or member, same as src/app/auth/callback/route.ts's own
+ * check — straight to `next` instead of showing the form again. This
+ * GET-time check is only the first line of defense; the eligibility
+ * check that actually matters is the one completeGoogleSignup
+ * (./actions.ts) re-runs immediately before creating anything, since a
+ * membership can appear between this render and that submission.
  */
 export default async function CompleteGoogleSignupPage({
   searchParams,
@@ -32,12 +35,7 @@ export default async function CompleteGoogleSignupPage({
 
   const user = await getOrCreateUser();
 
-  const existingOwnerMembership = await prisma.membership.findFirst({
-    where: { userId: user.id, role: Role.OWNER },
-    select: { organizationId: true },
-  });
-
-  if (existingOwnerMembership) {
+  if (await hasAnyStaffMembership(user.id)) {
     redirect(next);
   }
 

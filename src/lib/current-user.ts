@@ -160,8 +160,34 @@ async function createPersonalOrganizationAndMembership(
   trimmedPreferredName: string | undefined,
 ): Promise<string> {
   return prisma.$transaction(async (tx) => {
+    // Google Auth Review Correction 1 — pg_advisory_xact_lock, keyed per
+    // user, is the actual fix for the race this transaction would
+    // otherwise be exposed to: under Postgres's default read-committed
+    // isolation, "check for an existing membership, then insert one if
+    // none exists" gives NO protection against two concurrent calls for
+    // the SAME user both reading "none exists" and both committing a new
+    // Organization — the exact class of bug
+    // src/lib/billing/enforcement.ts's lockOrganizationForCapacityCheck
+    // already documents and fixes for capacity checks. Acquired as this
+    // transaction's first statement; transaction-scoped (`_xact_`), so it
+    // is released automatically on commit or rollback. With this lock
+    // held, a second concurrent attempt for the same user blocks until
+    // the first fully commits or rolls back, so its own membership check
+    // below always observes the first attempt's already-committed
+    // outcome.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${user.id} || ':' || 'personal-organization', 0))`;
+
+    // Google Auth Review Correction 1 — checks for ANY existing
+    // membership, not only an OWNER one: a caller must never create a
+    // second organization for a user who already belongs to one as a
+    // MEMBER or ADMIN. Every pre-existing caller of this function only
+    // ever invokes it for a genuinely brand-new identity (zero
+    // memberships of any role), so broadening this check changes nothing
+    // for them; it only protects a caller — see
+    // src/app/(auth)/signup/complete/actions.ts's completeGoogleSignup —
+    // that re-checks eligibility right at this mutation boundary.
     const existing = await tx.membership.findFirst({
-      where: { userId: user.id, role: Role.OWNER },
+      where: { userId: user.id },
       select: { organizationId: true },
     });
     if (existing) {
@@ -249,11 +275,29 @@ export function isMembershipUserForeignKeyViolation(
 }
 
 /**
- * Resolves the organization the given user belongs to, using their OWNER
- * Membership as the source of truth (mirrors prisma/backfill-organizations.ts).
- * Users created before the multi-tenant backfill already have one; users
- * created afterwards need a personal org+membership created on the fly here,
- * so this stays idempotent and safe to call on every request.
+ * Pure, read-only existence check: does this user already have a staff
+ * Membership at all — any role, any organization, suspended or not? Never
+ * creates anything, unlike getOrCreateOrganizationId() below. This is the
+ * check every "is this a genuinely new user" decision must use instead —
+ * see src/app/auth/callback/route.ts and
+ * src/app/(auth)/signup/complete/page.tsx — because an auto-provisioning
+ * helper must never be reused merely to probe for existence.
+ */
+export async function hasAnyStaffMembership(userId: string): Promise<boolean> {
+  const membership = await prisma.membership.findFirst({
+    where: { userId },
+    select: { id: true },
+  });
+  return membership !== null;
+}
+
+/**
+ * Resolves the organization the given user belongs to, using an existing
+ * Membership (any role — see hasAnyStaffMembership's own note above) as the
+ * source of truth (mirrors prisma/backfill-organizations.ts). Users created
+ * before the multi-tenant backfill already have one; users created
+ * afterwards need a personal org+membership created on the fly here, so this
+ * stays idempotent and safe to call on every request.
  */
 export async function getOrCreateOrganizationId(
   user: ProvisioningUser,
@@ -268,13 +312,13 @@ export async function getOrCreateOrganizationId(
    */
   preferredName?: string,
 ): Promise<string> {
-  const ownerMembership = await prisma.membership.findFirst({
-    where: { userId: user.id, role: Role.OWNER },
+  const existingMembership = await prisma.membership.findFirst({
+    where: { userId: user.id },
     select: { organizationId: true },
   });
 
-  if (ownerMembership) {
-    return ownerMembership.organizationId;
+  if (existingMembership) {
+    return existingMembership.organizationId;
   }
 
   const trimmedPreferredName = preferredName?.trim();
@@ -286,7 +330,7 @@ export async function getOrCreateOrganizationId(
     // same user's personal org; the loser just reads back the winner's row.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
       const existing = await prisma.membership.findFirst({
-        where: { userId: user.id, role: Role.OWNER },
+        where: { userId: user.id },
         select: { organizationId: true },
       });
       if (existing) {

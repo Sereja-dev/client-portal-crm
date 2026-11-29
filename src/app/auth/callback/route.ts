@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
-import { Role } from "@/generated/prisma/enums";
-import { prisma } from "@/lib/prisma";
 import { createClient } from "@/lib/supabase/server";
-import { getOrCreateUser } from "@/lib/current-user";
+import { getOrCreateUser, hasAnyStaffMembership } from "@/lib/current-user";
 import { sanitizeRedirectPath } from "@/lib/safe-redirect";
 import { resolveValidSignupInvitation } from "@/lib/invitations/resolve-signup-invitation";
 import { withToast } from "@/lib/toast-url";
@@ -161,12 +159,16 @@ export async function GET(request: Request): Promise<NextResponse> {
   // it reached this staff-only route.
   const user = await getOrCreateUser();
 
-  const existingOwnerMembership = await prisma.membership.findFirst({
-    where: { userId: user.id, role: Role.OWNER },
-    select: { organizationId: true },
-  });
-
-  if (existingOwnerMembership) {
+  // Google Auth Review Correction 1 — checks for ANY existing Membership
+  // (OWNER, ADMIN, or MEMBER — see hasAnyStaffMembership's own doc
+  // comment), not only OWNER. An existing non-owner staff member must
+  // never be treated as a brand-new standalone user merely because they
+  // lack an OWNER membership; routing them to `next` here lets the
+  // application's own established organization-resolution and
+  // suspended-membership handling (resolveActiveOrganizationId, via
+  // whatever page `next` lands on) take over exactly as it already does
+  // for every other entry point.
+  if (await hasAnyStaffMembership(user.id)) {
     // A recognized existing staff user — reaches their existing
     // workspace, never prompted to create another one.
     return NextResponse.redirect(new URL(withToast(next, "Signed in with Google"), origin));
@@ -174,10 +176,10 @@ export async function GET(request: Request): Promise<NextResponse> {
 
   // A genuinely new standalone Google identity (or one that started this
   // completion before and never finished — /signup/complete's own GET
-  // re-checks the same condition and skips straight to `next` if an
-  // OWNER membership already exists by the time it loads, so this is safe
-  // to reach on a retry too). The workspace itself is created only once
-  // the visitor explicitly names it there — never here.
+  // re-checks the same any-role membership condition and skips straight
+  // to `next` if one already exists by the time it loads, so this is
+  // safe to reach on a retry too). The workspace itself is created only
+  // once the visitor explicitly names it there — never here.
   const completeUrl = new URL("/signup/complete", origin);
   if (next !== "/dashboard") {
     completeUrl.searchParams.set("next", next);

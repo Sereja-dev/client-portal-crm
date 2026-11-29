@@ -43,6 +43,73 @@ async function cleanupIdentity(userId: string) {
 
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 
+async function seedExistingMembership(userId: string, email: string, role: "MEMBER" | "ADMIN"): Promise<string> {
+  await dbQuery("user", "create", { data: { id: userId, email, name: "Existing Staff" } });
+  const organization = await dbQuery("organization", "create", {
+    data: { name: `Existing Org ${userId.slice(0, 8)}`, slug: `existing-org-${userId.slice(0, 8)}` },
+  });
+  const organizationId = (organization as { id: string }).id;
+  await dbQuery("membership", "create", { data: { userId, organizationId, role } });
+  return organizationId;
+}
+
+async function cleanupExistingMembership(userId: string, organizationId: string): Promise<void> {
+  await dbQuery("membership", "deleteMany", { where: { userId } });
+  await dbQuery("organization", "deleteMany", { where: { id: organizationId } });
+  await dbQuery("user", "deleteMany", { where: { id: userId } });
+}
+
+test.describe("Google staff sign-up completion — existing staff members (Google Auth Review Correction 1)", () => {
+  test("an existing MEMBER visiting /signup/complete directly is redirected to the dashboard, never shown the form, and gains no second organization", async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    const identity = newIdentity();
+    const organizationId = await seedExistingMembership(identity.id, identity.email, "MEMBER");
+    await injectTestSession(context, identity, baseURL!);
+
+    try {
+      await page.goto("/signup/complete");
+      await page.waitForURL(/\/dashboard/);
+      await expect(page.getByRole("heading", { name: "Name your workspace" })).not.toBeVisible();
+      // Lets the dashboard's own background requests (e.g. sidebar
+      // prefetch) settle before the membership row underneath them is
+      // deleted below, so cleanup never races a still-in-flight render.
+      await page.waitForLoadState("networkidle");
+
+      const memberships = await dbQuery("membership", "findMany", { where: { userId: identity.id } });
+      expect(memberships).toHaveLength(1);
+      expect((memberships as { organizationId: string }[])[0]?.organizationId).toBe(organizationId);
+    } finally {
+      await cleanupExistingMembership(identity.id, organizationId);
+    }
+  });
+
+  test("an existing ADMIN visiting /signup/complete directly is redirected to the dashboard and gains no second organization", async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    const identity = newIdentity();
+    const organizationId = await seedExistingMembership(identity.id, identity.email, "ADMIN");
+    await injectTestSession(context, identity, baseURL!);
+
+    try {
+      await page.goto("/signup/complete");
+      await page.waitForURL(/\/dashboard/);
+      await expect(page.getByRole("heading", { name: "Name your workspace" })).not.toBeVisible();
+      await page.waitForLoadState("networkidle");
+
+      const memberships = await dbQuery("membership", "findMany", { where: { userId: identity.id } });
+      expect(memberships).toHaveLength(1);
+      expect((memberships as { organizationId: string }[])[0]?.organizationId).toBe(organizationId);
+    } finally {
+      await cleanupExistingMembership(identity.id, organizationId);
+    }
+  });
+});
+
 test.describe("Google staff sign-up completion — desktop", () => {
   test("a new identity with no workspace: fills in a name, submits, and lands on /dashboard with a real new Organization", async ({
     page,
