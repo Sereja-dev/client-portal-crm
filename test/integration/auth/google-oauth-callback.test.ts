@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@/generated/prisma/client";
 import { Role } from "@/generated/prisma/enums";
 import { GET as callbackGet } from "@/app/auth/callback/route";
 import CompleteGoogleSignupPage from "@/app/(auth)/signup/complete/page";
@@ -21,6 +22,35 @@ import { RedirectSignal, resetNavigationMock } from "../../support/navigation-mo
 /** Reads a one-shot toast query param off a redirect Location header, decoded (never a literal string/encoding comparison — withToast() uses URLSearchParams, whose encoding differs from encodeURIComponent). */
 function toastMessageFrom(location: string): string | null {
   return new URL(location).searchParams.get("toast");
+}
+
+/**
+ * Real shape, confirmed empirically against this installed Prisma
+ * version (7.9.1) by provisioning a disposable local database with
+ * every migration applied except this feature's own, and inspecting the
+ * actual thrown error from `prisma.googleSignupMarker.upsert()` against
+ * it — not guessed. Mirrors the equivalent helper in
+ * google-signup-complete.test.ts.
+ */
+function missingGoogleSignupMarkerTableError(): Prisma.PrismaClientKnownRequestError {
+  return new Prisma.PrismaClientKnownRequestError(
+    'Invalid `prisma.googleSignupMarker.upsert()` invocation: relation "public.GoogleSignupMarker" does not exist',
+    {
+      code: "P2021",
+      clientVersion: "test",
+      meta: {
+        modelName: "GoogleSignupMarker",
+        driverAdapterError: {
+          cause: {
+            originalCode: "42P01",
+            originalMessage: 'relation "public.GoogleSignupMarker" does not exist',
+            kind: "TableDoesNotExist",
+            table: "public.GoogleSignupMarker",
+          },
+        },
+      },
+    },
+  );
 }
 
 /**
@@ -221,6 +251,36 @@ describe("GET /auth/callback — Google OAuth (mocked exchangeCodeForSession, re
     const markup = renderToStaticMarkup(element);
     expect(markup).toContain("Name your workspace");
 
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+  });
+
+  it("Schema-rollout gap — a missing GoogleSignupMarker table during marker issuance is handled exactly like any other write failure: safe redirect, no signOut, nothing created", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`google-schema-gap-write-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockExchangeCodeConfig({ kind: "success", user: { id: userId, email, email_confirmed_at: new Date().toISOString() } });
+
+    // The real shape confirmed against a disposable DB missing exactly
+    // this table (see missingGoogleSignupMarkerTableError's own doc
+    // comment) — not the generic Error() this suite's other
+    // write-failure tests use. This write path's own catch (route.ts)
+    // is already generic and needed no code change for this case; this
+    // test exists to prove that with the real error shape, not assume it.
+    vi.spyOn(prisma.googleSignupMarker, "upsert").mockRejectedValueOnce(missingGoogleSignupMarkerTableError());
+
+    const response = await callbackGet(callbackRequest({ code: "auth-code", next: "/dashboard", from: "login" }));
+
+    expect(response.status).toBeGreaterThanOrEqual(300);
+    expect(response.status).toBeLessThan(400);
+    const location = response.headers.get("location") ?? "";
+    expect(location).toMatch(/^http:\/\/localhost\/signup\/complete\?/);
+    expect(toastMessageFrom(location)).toBe("Google sign-in didn't complete. Please try again.");
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(getMockSignOutCalls()).toHaveLength(0);
+
+    const marker = await prisma.googleSignupMarker.findUnique({ where: { userId } });
+    expect(marker).toBeNull();
     const memberships = await prisma.membership.findMany({ where: { userId } });
     expect(memberships).toHaveLength(0);
   });

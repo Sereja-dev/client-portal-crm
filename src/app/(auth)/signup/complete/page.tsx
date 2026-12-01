@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { getOrCreateUser, hasAnyStaffMembership } from "@/lib/current-user";
-import { hasValidGoogleSignupMarker } from "@/lib/auth/google-signup-completion-gate";
+import { hasValidGoogleSignupMarker, GoogleSignupMarkerSchemaUnavailableError } from "@/lib/auth/google-signup-completion-gate";
 import { sanitizeRedirectPath } from "@/lib/safe-redirect";
 import { parseSearchParam, type RawSearchParams } from "@/lib/list-params";
 import { AuthShell } from "@/components/auth/auth-shell";
@@ -68,7 +68,35 @@ export default async function CompleteGoogleSignupPage({
     redirect(next);
   }
 
-  if (!(await hasValidGoogleSignupMarker(user.id))) {
+  let hasMarker: boolean;
+  try {
+    hasMarker = await hasValidGoogleSignupMarker(user.id);
+  } catch (err) {
+    if (!(err instanceof GoogleSignupMarkerSchemaUnavailableError)) {
+      throw err;
+    }
+    // Schema-rollout gap, not a statement about this visitor's own
+    // eligibility — see GoogleSignupMarkerSchemaUnavailableError's own
+    // doc comment. No raw error, no table/schema name, no workspace.
+    return (
+      <AuthShell cardClassName="max-w-[480px]">
+        <h1 className="mb-3 text-3xl font-semibold tracking-tight text-text-primary sm:text-4xl">
+          Temporarily unavailable
+        </h1>
+        <p className="text-text-secondary mb-4 text-sm">
+          We can&apos;t finish Google sign-up right now. Please try again shortly, or sign out below and create your
+          workspace from the sign-up page instead.
+        </p>
+        <form action={signOutForCompletionAction}>
+          <Button type="submit" variant="secondary" className="w-full">
+            Sign out and sign up
+          </Button>
+        </form>
+      </AuthShell>
+    );
+  }
+
+  if (!hasMarker) {
     return (
       <AuthShell cardClassName="max-w-[480px]">
         <h1 className="mb-3 text-3xl font-semibold tracking-tight text-text-primary sm:text-4xl">

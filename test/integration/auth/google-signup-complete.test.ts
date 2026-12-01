@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@/generated/prisma/client";
 import { Role } from "@/generated/prisma/enums";
 import CompleteGoogleSignupPage from "@/app/(auth)/signup/complete/page";
 import { completeGoogleSignup, signOutForCompletionAction } from "@/app/(auth)/signup/complete/actions";
@@ -65,6 +66,70 @@ async function issueValidMarker(userId: string): Promise<void> {
     create: { userId, token, expiresAt: new Date(Date.now() + 10 * 60 * 1000) },
   });
   setMockGoogleSignupCookie(token);
+}
+
+/**
+ * Real shape, confirmed empirically against this installed Prisma
+ * version (7.9.1) by provisioning a disposable local database with
+ * every migration applied except this feature's own, and inspecting
+ * the actual thrown error — not guessed. Mirrors the established
+ * pattern in test/integration/clients/delete.test.ts's own
+ * realClientRestrictViolation().
+ */
+function missingGoogleSignupMarkerTableError(): Prisma.PrismaClientKnownRequestError {
+  return new Prisma.PrismaClientKnownRequestError(
+    'Invalid `prisma.googleSignupMarker.findUnique()` invocation: relation "public.GoogleSignupMarker" does not exist',
+    {
+      code: "P2021",
+      clientVersion: "test",
+      meta: {
+        modelName: "GoogleSignupMarker",
+        driverAdapterError: {
+          cause: {
+            originalCode: "42P01",
+            originalMessage: 'relation "public.GoogleSignupMarker" does not exist',
+            kind: "TableDoesNotExist",
+            table: "public.GoogleSignupMarker",
+          },
+        },
+      },
+    },
+  );
+}
+
+/** Same code (P2021), a DIFFERENT model's table missing — must never be classified as the marker's own gap. */
+function missingUnrelatedTableError(): Prisma.PrismaClientKnownRequestError {
+  return new Prisma.PrismaClientKnownRequestError(
+    'Invalid `prisma.someOtherModel.findUnique()` invocation: relation "public.SomeOtherModel" does not exist',
+    {
+      code: "P2021",
+      clientVersion: "test",
+      meta: {
+        modelName: "SomeOtherModel",
+        driverAdapterError: {
+          cause: {
+            originalCode: "42P01",
+            originalMessage: 'relation "public.SomeOtherModel" does not exist',
+            kind: "TableDoesNotExist",
+            table: "public.SomeOtherModel",
+          },
+        },
+      },
+    },
+  );
+}
+
+/** Real shape for an unreachable database, confirmed the same way — a different code (P1001), no modelName at all. */
+function connectivityFailureError(): Prisma.PrismaClientKnownRequestError {
+  return new Prisma.PrismaClientKnownRequestError("Invalid invocation: can't reach database server", {
+    code: "P1001",
+    clientVersion: "test",
+    meta: {
+      driverAdapterError: {
+        cause: { kind: "DatabaseNotReachable", host: "127.0.0.1", port: 55498 },
+      },
+    },
+  });
 }
 
 describe("Google staff sign-up completion screen", () => {
@@ -399,6 +464,90 @@ describe("Google staff sign-up completion screen", () => {
     );
     const memberships = await prisma.membership.findMany({ where: { userId } });
     expect(memberships).toHaveLength(0);
+  });
+
+  it("Schema-rollout gap — the completion page shows a distinct 'temporarily unavailable' state when the GoogleSignupMarker table does not exist yet, never the no-marker message and never the form", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-schema-gap-page-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    // A cookie must be present for hasValidGoogleSignupMarker() to reach
+    // the database call at all — matches a real post-callback browser.
+    setMockGoogleSignupCookie(randomUUID());
+    vi.spyOn(prisma.googleSignupMarker, "findUnique").mockRejectedValueOnce(missingGoogleSignupMarkerTableError());
+
+    const markup = await renderCompletePage();
+
+    expect(markup).toContain("Temporarily unavailable");
+    expect(markup).not.toContain("Nothing to complete here");
+    expect(markup).not.toContain("organizationName");
+    expect(markup).not.toContain("GoogleSignupMarker");
+    expect(markup).not.toContain("P2021");
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+  });
+
+  it("Schema-rollout gap — the completion action returns the same distinct message and creates no User, Organization, Membership, or Subscription", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-schema-gap-action-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    setMockGoogleSignupCookie(randomUUID());
+    vi.spyOn(prisma.googleSignupMarker, "findUnique").mockRejectedValueOnce(missingGoogleSignupMarkerTableError());
+
+    const result = await completeGoogleSignup(initialState, completeForm("Should Never Exist", "/dashboard"));
+
+    expect(result.error).toBe("We can't finish Google sign-up right now. Please try again shortly.");
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+    const spuriousOrg = await prisma.organization.findFirst({ where: { name: "Should Never Exist" } });
+    expect(spuriousOrg).toBeNull();
+  });
+
+  it("Schema-rollout gap — a P2021 for a DIFFERENT, unrelated table is never classified as the marker's own gap; it propagates unhandled rather than being treated as 'no marker' or valid", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-unrelated-p2021-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    setMockGoogleSignupCookie(randomUUID());
+    vi.spyOn(prisma.googleSignupMarker, "findUnique").mockRejectedValueOnce(missingUnrelatedTableError());
+
+    await expect(renderCompletePage()).rejects.toThrow();
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+  });
+
+  it("Schema-rollout gap — a connectivity failure (unreachable database) is never classified as the marker's own gap either; it propagates unhandled", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-connectivity-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    setMockGoogleSignupCookie(randomUUID());
+    vi.spyOn(prisma.googleSignupMarker, "findUnique").mockRejectedValueOnce(connectivityFailureError());
+
+    await expect(renderCompletePage()).rejects.toThrow();
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+  });
+
+  it("Schema-rollout gap — an unexpected, non-Prisma error type is never classified as the marker's own gap; it propagates unhandled", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-unexpected-error-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    setMockGoogleSignupCookie(randomUUID());
+    vi.spyOn(prisma.googleSignupMarker, "findUnique").mockRejectedValueOnce(new TypeError("programming error, not a Prisma error at all"));
+
+    // completeGoogleSignup has no try/catch around the marker check
+    // beyond the one new, narrow case (see its own doc comment) — a
+    // genuinely unexpected failure here must surface as a rejected
+    // promise, never a normal {error} result that could be mistaken for
+    // one of the handled cases above.
+    await expect(completeGoogleSignup(initialState, completeForm("Should Never Exist", "/dashboard"))).rejects.toThrow();
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+    const spuriousOrg = await prisma.organization.findFirst({ where: { name: "Should Never Exist" } });
+    expect(spuriousOrg).toBeNull();
   });
 
   it("redirects straight to `next` instead of showing the form when an OWNER membership already exists", async () => {

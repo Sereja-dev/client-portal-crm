@@ -3,6 +3,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import type { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@/generated/prisma/client";
 
 /**
  * Signup-complete provenance correction, security fix — the original
@@ -113,12 +114,72 @@ export async function markGoogleSignupPending(response: NextResponse, userId: st
  * this file's own header comment for why that matters for the
  * two-tab/resubmit case.
  */
+/**
+ * Thrown by hasValidGoogleSignupMarker() for exactly one confirmed
+ * condition: the GoogleSignupMarker table itself does not exist yet (a
+ * schema-rollout gap — this code deployed before its own additive
+ * migration was applied, see README.md's own deployment-ordering
+ * warning). Deliberately a distinct, named error rather than a plain
+ * `false` return: conflating "the table isn't ready" with "this session
+ * genuinely has no marker" would show every visitor the same
+ * eligibility-sounding "Nothing to complete here" message for what is
+ * actually an infrastructure gap, not anything about who they are. Both
+ * callers (page.tsx, actions.ts) catch this specific class and render an
+ * honest, generic "temporarily unavailable" state instead — never the
+ * form, never a workspace, and never a raw database error.
+ */
+export class GoogleSignupMarkerSchemaUnavailableError extends Error {
+  constructor() {
+    super("GoogleSignupMarker table is not available yet.");
+    this.name = "GoogleSignupMarkerSchemaUnavailableError";
+  }
+}
+
+/**
+ * Narrow, verified detection of exactly one condition: a Prisma query
+ * against the GoogleSignupMarker model failed because that table does
+ * not exist in the connected database. Confirmed directly against this
+ * installed Prisma version (7.9.1, query-compiler/driver-adapter
+ * architecture) by provisioning a disposable local database with every
+ * migration applied EXCEPT this feature's own, and inspecting the real
+ * thrown error: `PrismaClientKnownRequestError` with `code: "P2021"` and
+ * `meta.modelName` set to the exact model name whose table is missing —
+ * not merely "some P2021 occurred," which could equally mean a
+ * completely different table is missing, or (via a raw query, which this
+ * function never issues) a different error code (`P2010`) entirely. The
+ * same check against a connectivity failure (nothing listening on the
+ * configured port) produced a different code (`P1001`) with no
+ * `modelName` at all — confirming the two are never conflated.
+ *
+ * Checking `meta.modelName` specifically (not just the code) is what
+ * keeps this from ever misclassifying a different missing table's P2021
+ * as this one — `meta` is deliberately typed as `Record<string, unknown>`
+ * by Prisma itself, so the property is read defensively rather than
+ * trusted to exist or be a string.
+ */
+function isMissingGoogleSignupMarkerTableError(err: unknown): boolean {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== "P2021") return false;
+  return err.meta?.modelName === "GoogleSignupMarker";
+}
+
 export async function hasValidGoogleSignupMarker(userId: string): Promise<boolean> {
   const cookieStore = await cookies();
   const cookieToken = cookieStore.get(COOKIE_NAME)?.value;
   if (!cookieToken) return false;
 
-  const marker = await prisma.googleSignupMarker.findUnique({ where: { userId } });
+  let marker: { token: string; expiresAt: Date } | null;
+  try {
+    marker = await prisma.googleSignupMarker.findUnique({ where: { userId } });
+  } catch (err) {
+    if (isMissingGoogleSignupMarkerTableError(err)) {
+      throw new GoogleSignupMarkerSchemaUnavailableError();
+    }
+    // Anything else (connectivity, permissions, an unexpected shape, a
+    // different missing table) is never narrowed away here — it
+    // propagates exactly as it always has, so it stays visible rather
+    // than being silently treated as "no marker."
+    throw err;
+  }
   if (!marker) return false;
   if (marker.expiresAt.getTime() <= Date.now()) return false;
 

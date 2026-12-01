@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getOrCreateUser, getOrCreateOrganizationId, hasAnyStaffMembership } from "@/lib/current-user";
-import { hasValidGoogleSignupMarker } from "@/lib/auth/google-signup-completion-gate";
+import { hasValidGoogleSignupMarker, GoogleSignupMarkerSchemaUnavailableError } from "@/lib/auth/google-signup-completion-gate";
 import { attemptLocalSignOutAndVerify } from "@/lib/auth/verified-sign-out";
 import { sanitizeRedirectPath } from "@/lib/safe-redirect";
 import { withToast } from "@/lib/toast-url";
@@ -66,7 +66,20 @@ export async function completeGoogleSignup(
     redirect(withToast(next, "Signed in with Google"));
   }
 
-  if (!(await hasValidGoogleSignupMarker(user.id))) {
+  let hasMarker: boolean;
+  try {
+    hasMarker = await hasValidGoogleSignupMarker(user.id);
+  } catch (err) {
+    if (!(err instanceof GoogleSignupMarkerSchemaUnavailableError)) {
+      throw err;
+    }
+    // Same schema-rollout gap as page.tsx's own catch — an honest,
+    // generic message, never the eligibility-sounding no-marker one,
+    // and never a workspace.
+    return { error: "We can't finish Google sign-up right now. Please try again shortly." };
+  }
+
+  if (!hasMarker) {
     return {
       error:
         "This page only follows a Google sign-in. If you were invited to join a team, use the link from that invitation instead.",
