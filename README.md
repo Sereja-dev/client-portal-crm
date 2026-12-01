@@ -259,6 +259,45 @@ The full data model lives in `prisma/schema.prisma` — Organizations/Membership
 
 During active development, use `npx prisma migrate dev` instead of `migrate deploy` when you change `schema.prisma` — it creates a new migration file and applies it in one step.
 
+## Local Google sign-in testing
+
+"Continue with Google" (`GOOGLE_AUTH_ENABLED`, see [Environment variables](#environment-variables) and `.env.example`) can be exercised against a real Google account without touching Production. This section is for a **local `supabase start` stack only** — it does not describe or recommend any Production configuration; Production's own Google setup (hosted Supabase project, Dashboard-configured provider) is documented in `.env.example`'s own `GOOGLE_AUTH_ENABLED` block, separately from everything below.
+
+1. **Use a separate Google Cloud project for testing**, not the one backing any real deployment. In that project's OAuth consent screen, keep **Publishing status: Testing** and add every Google account you'll sign in with under **Audience → Test users** — an account not on that list is rejected by Google before this app ever sees it.
+2. **Create a Web application OAuth 2.0 Client ID** in that test project (APIs & Services → Credentials). The one authorized redirect URI a local stack needs is derived from this repo's own `supabase/config.toml` (`auth.external_url` + `/callback`): with the committed local values, that's:
+   ```
+   http://localhost:54321/auth/v1/callback
+   ```
+   This is **not** the same redirect URI Production uses (`https://<your-project-ref>.supabase.co/auth/v1/callback`, per `.env.example`) — a local stack talks to its own local GoTrue, never the hosted one.
+3. **Set the two local-only env vars `supabase/config.toml`'s `[auth.external.google]` block references**, in a file the CLI loads automatically but Git never sees — `supabase/.env.local`:
+   ```
+   SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID=
+   SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=
+   ```
+   These are separate from the app-level `GOOGLE_AUTH_ENABLED=true` you still set in your own `.env`/`.env.development.local` to make the button render at all.
+4. **Before pasting either value in, confirm the file is actually ignored** — do this once, it costs nothing:
+   ```bash
+   git check-ignore -v supabase/.env.local .env.development.local
+   ```
+   Both must print a match (`supabase/.gitignore` and the root `.gitignore` respectively). If either prints nothing, stop and fix `.gitignore` before adding a real secret anywhere.
+5. **Apply the migration and start the stack**, using the same non-destructive commands as [Database setup](#database-setup-prisma) above — nothing here resets data or deletes volumes:
+   ```bash
+   npx supabase start        # boots the existing local stack/volumes; no destructive flags exist for this command
+   npx prisma migrate deploy # applies any pending migration; safe to re-run, never resets
+   ```
+   To pick up a `supabase/config.toml` edit on an already-running stack: `npx supabase stop` (never `--no-backup`, which deletes data volumes) then `npx supabase start` again.
+6. **Before running anything that writes**, confirm the target is actually local:
+   ```bash
+   npx tsx scripts/check-google-oauth-test-target.ts
+   ```
+   It checks that `NEXT_PUBLIC_SUPABASE_URL`, `DATABASE_URL`, `DIRECT_URL`, and `APP_BASE_URL` (if set) all resolve to a loopback address, using the same env cascade Next.js itself uses — not a hand-rolled one. **What it cannot prove:** that the destination isn't Production (a tunnel or proxy bound to a loopback address looks identical to it), and it has no opinion on anything beyond those four variables.
+7. Visit `http://localhost:3000/login` and click "Continue with Google."
+
+**Avoid printing secrets from `supabase status`/`supabase start`'s own output, or from a container's full environment** — both commands print the local project's API keys, JWT secret, and DB password in one JSON blob by default. Some of that blob (the JWT secret, the anon/service_role JWTs, the DB password) is confirmed to be Supabase's own fixed, publicly-documented local-dev default — decode a JWT's payload and check for `"iss": "supabase-demo"` if you want to verify this yourself, rather than assume it from the field's name. The newer `sb_publishable_…`/`sb_secret_…`-style keys and the S3 protocol keys are **not** confirmed fixed the same way — don't assume those are harmless just because they look local. A Google Client Secret pasted into `supabase/.env.local` never appears in this blob at all, regardless. If you need to confirm one specific setting actually took effect, target it narrowly instead of dumping everything — redirect the full command's output (including its errors) to a private file first, then read only the one field you need from that file, e.g.:
+```bash
+docker exec supabase_auth_client-portal-crm env | grep "^GOTRUE_EXTERNAL_GOOGLE_SKIP_NONCE_CHECK="
+```
+
 ## Deployment (Vercel)
 
 1. Push the repo to GitHub.
@@ -270,7 +309,10 @@ During active development, use `npx prisma migrate dev` instead of `migrate depl
    - Apply, only once you mean to: `npm run prisma:prod:deploy` — this is a mutating, Production-authorized operation; run it deliberately, never as a routine step.
    - Both commands (`scripts/prisma-production.mjs`) refuse to run at all if `.env.production.db.local` is missing or incomplete, and never fall back to any other `.env` file.
 5. Create the two Supabase Storage buckets in your production project (see [Storage setup](#storage-setup-supabase)) — attachment/logo uploads will fail until this is done.
-6. Deploy.
+6. **Apply pending migrations before deploying this version of the code at all — not only before setting `GOOGLE_AUTH_ENABLED`.** `/signup/complete` and its Server Action query the `GoogleSignupMarker` table unconditionally, for any authenticated, zero-membership, non-Portal session that reaches that page — `GOOGLE_AUTH_ENABLED` has never gated it (by design, so an in-flight Google user isn't stranded if the flag is flipped off mid-flow). An invited staff member who confirmed an ordinary email/password account but hasn't accepted their invitation yet is exactly such a session, with or without Google ever being enabled — so deploying this code before the migration exists can produce a database error for a real visitor who never touched Google at all. The existing try/catch around the write turns that into a retryable, generic error rather than a raw crash, but the underlying path is still broken until the migration is applied — step 4 above's general rule ("migrations before build") already covers this if followed in order; this step exists because the consequence here isn't hidden behind a flag the way it might seem.
+   - This migration is purely additive (one new table, no change to anything existing) — if you ever need to roll the *application code* back to a version before this feature, the table can simply be left in place; older code never references it, so its presence is harmless. No migration rollback or manual edit to `_prisma_migrations` is implied by a code rollback.
+   - Vercel's standard deployment model promotes a new build atomically — there isn't a long-running window where old and new code serve requests side by side under default settings. The ordering risk is specifically about the gap between "apply the migration" and "promote the new deployment," not about any extended coexistence of two versions.
+7. Deploy.
 
 No further configuration is needed — there's no separate backend to deploy; Server Actions run as part of the Next.js deployment itself.
 

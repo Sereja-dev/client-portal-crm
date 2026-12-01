@@ -4,12 +4,20 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { prisma } from "@/lib/prisma";
 import { Role } from "@/generated/prisma/enums";
 import CompleteGoogleSignupPage from "@/app/(auth)/signup/complete/page";
-import { completeGoogleSignup } from "@/app/(auth)/signup/complete/actions";
+import { completeGoogleSignup, signOutForCompletionAction } from "@/app/(auth)/signup/complete/actions";
 import { acceptInvitationAction } from "@/app/invite/[token]/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { testEmail } from "../../support/run-id";
 import { TEST_EMAIL_DOMAIN } from "../../support/env";
-import { setMockAuthUser, resetAuthMock } from "../../support/auth-mock";
+import {
+  setMockAuthUser,
+  getMockAuthUser,
+  setMockGoogleSignupCookie,
+  setMockSignOutFailure,
+  setMockGetUserFailure,
+  getMockSignOutCalls,
+  resetAuthMock,
+} from "../../support/auth-mock";
 import { RedirectSignal, resetNavigationMock } from "../../support/navigation-mock";
 import type { AuthActionState } from "@/types";
 
@@ -39,6 +47,25 @@ function completeForm(organizationName: string, next = "/dashboard"): FormData {
 }
 
 const initialState: AuthActionState = { error: null };
+const createdMarkerUserIds: string[] = [];
+
+/**
+ * Mirrors exactly what markGoogleSignupPending() itself does (real
+ * GoogleSignupMarker row, keyed by userId, plus the matching cookie
+ * value) — this is the "legitimate, just came from Google" case. Tests
+ * exercising a forged/stale/foreign marker build the mismatch directly
+ * instead of calling this.
+ */
+async function issueValidMarker(userId: string): Promise<void> {
+  const token = randomUUID();
+  createdMarkerUserIds.push(userId);
+  await prisma.googleSignupMarker.upsert({
+    where: { userId },
+    update: { token, expiresAt: new Date(Date.now() + 10 * 60 * 1000) },
+    create: { userId, token, expiresAt: new Date(Date.now() + 10 * 60 * 1000) },
+  });
+  setMockGoogleSignupCookie(token);
+}
 
 describe("Google staff sign-up completion screen", () => {
   let fixtures: TestFixtures;
@@ -56,6 +83,7 @@ describe("Google staff sign-up completion screen", () => {
   });
 
   afterAll(async () => {
+    await prisma.googleSignupMarker.deleteMany({ where: { userId: { in: createdMarkerUserIds } } });
     await prisma.invitation.deleteMany({ where: { id: { in: createdInvitationIds } } });
     const memberships = await prisma.membership.findMany({
       where: { userId: { in: createdUserIds } },
@@ -70,17 +98,307 @@ describe("Google staff sign-up completion screen", () => {
     await cleanupTestData(fixtures);
   });
 
-  it("renders the form, showing the signed-in email, for a new identity with no workspace yet", async () => {
+  it("renders the form, showing the signed-in email, for a new identity with no workspace yet, having genuinely arrived from the Google callback", async () => {
     const userId = randomUUID();
     createdUserIds.push(userId);
     const email = testEmail(`complete-new-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
     setMockAuthUser({ id: userId, email });
+    await issueValidMarker(userId);
 
     const markup = await renderCompletePage();
 
     expect(markup).toContain("Name your workspace");
     expect(markup).toContain(email);
     expect(markup).toContain("organizationName");
+  });
+
+  it("Signup-complete provenance correction — a zero-membership identity with NO marker (never came from the real Google callback) sees an explanatory message, not the form, and nothing is created", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-no-marker-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    // Deliberately no issueValidMarker() call and no cookie set at all —
+    // this is exactly the invited-but-not-yet-accepted (or any other)
+    // authenticated, zero-membership session that never actually went
+    // through Google.
+
+    const markup = await renderCompletePage();
+
+    expect(markup).toContain("Nothing to complete here");
+    expect(markup).not.toContain("organizationName");
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+  });
+
+  it("Signup-complete provenance correction — a direct POST to the action with no marker is rejected the same way, even if organizationName is supplied, and creates nothing", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-no-marker-action-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    // No marker set — simulates a crafted direct POST that never rendered
+    // the page at all.
+
+    const result = await completeGoogleSignup(initialState, completeForm("Should Never Exist", "/dashboard"));
+
+    expect(result.error).toBe(
+      "This page only follows a Google sign-in. If you were invited to join a team, use the link from that invitation instead.",
+    );
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+    const spuriousOrg = await prisma.organization.findFirst({ where: { name: "Should Never Exist" } });
+    expect(spuriousOrg).toBeNull();
+  });
+
+  it("No-marker screen correction — an unauthenticated visitor to /signup/complete is redirected to /login, never shown the no-marker screen or anything else", async () => {
+    setMockAuthUser(null);
+
+    await expect(renderCompletePage()).rejects.toBeInstanceOf(RedirectSignal);
+  });
+
+  it("No-marker screen correction — reproduces the actual reported sequence: an authenticated, zero-membership, no-marker user submits the page's own action, is actually signed out, and lands on /signup with nothing created", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-signout-ok-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    // No marker — this is the exact session the "Nothing to complete
+    // here" screen is shown to, and the exact one the old plain
+    // <Link href="/signup"> would have carried, unsigned-out, straight
+    // into /signup's own "if (user) redirect(/dashboard)" guard.
+
+    let caught: unknown;
+    try {
+      await signOutForCompletionAction();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RedirectSignal);
+    expect((caught as RedirectSignal).url).toBe("/signup");
+
+    // The actual effect this test exists to confirm: a REAL sign-out
+    // happened (the mock identity is genuinely cleared, the same way a
+    // real supabase.auth.signOut() clears the real session) — not merely
+    // that some redirect occurred.
+    expect(getMockAuthUser()).toBeNull();
+    expect(getMockSignOutCalls()).toEqual([{ scope: "local" }]);
+
+    // And the actual database effect the reported sequence warned about:
+    // no Organization, Membership, or Subscription exists for this user.
+    // (If the old <Link>-based behavior had run instead, landing
+    // authenticated on /dashboard would have created exactly these.)
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+    const organizations = await prisma.organization.findMany({ where: { name: { contains: email } } });
+    expect(organizations).toHaveLength(0);
+  });
+
+  it("No-marker screen correction — signOut() throwing does not strand the visitor on an unsafe page: re-verified, still authenticated, sent back to /signup/complete with an honest message, nothing created", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-signout-throw-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    setMockSignOutFailure({ mode: "throw" });
+
+    let caught: unknown;
+    try {
+      await signOutForCompletionAction();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RedirectSignal);
+    // Never /signup — this is the actual fix: the action re-verifies
+    // rather than trusting that calling signOut() means it worked, and a
+    // still-authenticated session is never sent to a page with a
+    // "redirect if authenticated" guard that could auto-provision.
+    expect((caught as RedirectSignal).url).toMatch(/^\/signup\/complete\?/);
+    expect(new URL((caught as RedirectSignal).url, "http://localhost").searchParams.get("toast")).toBe(
+      "We couldn't sign you out just now. Please try again.",
+    );
+
+    // Honestly reflects reality: the session was NOT cleared (the mock
+    // identity is still set) — nothing here claims a sign-out that didn't
+    // happen.
+    expect(getMockAuthUser()).not.toBeNull();
+
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+  });
+
+  it("No-marker screen correction — signOut() resolving with an error (not throwing) and leaving the session intact is handled the same safe way", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-signout-resolve-error-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    setMockSignOutFailure({ mode: "resolve_error_no_clear" });
+
+    let caught: unknown;
+    try {
+      await signOutForCompletionAction();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RedirectSignal);
+    expect((caught as RedirectSignal).url).toMatch(/^\/signup\/complete\?/);
+    expect(getMockAuthUser()).not.toBeNull();
+
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+  });
+
+  it("Sign-out-reliability correction, follow-up — signOut() itself succeeds, but the re-check getUser() returns `user: null` with an AMBIGUOUS (non-session-missing) error: NOT treated as confirmed, sent back to /signup/complete rather than /signup", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-signout-ambiguous-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    // signOut() itself is left to succeed normally (no setMockSignOutFailure
+    // call) — this is the actual bug this test exists to catch: the ORIGINAL
+    // implementation checked only `!user` and would have treated this
+    // exact shape as confirmed, purely because the re-check happened to
+    // return a null user, regardless of why.
+    setMockGetUserFailure({ mode: "other_error" });
+
+    let caught: unknown;
+    try {
+      await signOutForCompletionAction();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RedirectSignal);
+    expect((caught as RedirectSignal).url).toMatch(/^\/signup\/complete\?/);
+
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+  });
+
+  it("Sign-out-reliability correction, follow-up — the specific, documented AuthSessionMissingError IS treated as confirmed, exactly like a clean null user", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-signout-session-missing-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    setMockGetUserFailure({ mode: "session_missing" });
+
+    let caught: unknown;
+    try {
+      await signOutForCompletionAction();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RedirectSignal);
+    expect((caught as RedirectSignal).url).toBe("/signup");
+  });
+
+  it("No-marker screen correction — a pending invitation for this user's email is neither silently accepted nor discarded by any outcome of the sign-out action", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-signout-with-invite-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    const unrelatedOrg = await prisma.organization.create({
+      data: { name: "Unrelated Invite For Signout Test", slug: `unrelated-signout-test-${randomUUID().slice(0, 8)}` },
+    });
+    const invitation = await prisma.invitation.create({
+      data: {
+        organizationId: unrelatedOrg.id,
+        email,
+        role: Role.MEMBER,
+        token: randomUUID(),
+        status: "PENDING",
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        invitedById: fixtures.owner.id,
+      },
+    });
+    createdInvitationIds.push(invitation.id);
+    setMockAuthUser({ id: userId, email });
+
+    await expect(signOutForCompletionAction()).rejects.toBeInstanceOf(RedirectSignal);
+
+    // Neither accepted (no membership exists) nor discarded (still
+    // PENDING, still pointing at the same org) — this action has no
+    // invitation-lookup-by-email logic at all, and this confirms it.
+    const invitationAfter = await prisma.invitation.findUnique({ where: { id: invitation.id } });
+    expect(invitationAfter?.status).toBe("PENDING");
+    expect(invitationAfter?.organizationId).toBe(unrelatedOrg.id);
+    const membership = await prisma.membership.findFirst({ where: { organizationId: unrelatedOrg.id, userId } });
+    expect(membership).toBeNull();
+
+    await prisma.organization.delete({ where: { id: unrelatedOrg.id } });
+  });
+
+  it("Security review — a manually supplied cookie value that does not match the stored token is rejected, even though a cookie is present", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-altered-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    await issueValidMarker(userId);
+    // Overwrite the cookie with a value the server never issued — this is
+    // exactly what `Cookie: google_signup_pending=<anything>` in a
+    // manually-crafted request looks like once it reaches this app's own
+    // code; the real GoogleSignupMarker row for this user still has the
+    // ORIGINAL token, so this must fail even though a cookie of the right
+    // NAME is present.
+    setMockGoogleSignupCookie("forged-value-the-server-never-issued");
+
+    const pageResult = await renderCompletePage();
+    expect(pageResult).toContain("Nothing to complete here");
+
+    const actionResult = await completeGoogleSignup(initialState, completeForm("Should Never Exist", "/dashboard"));
+    expect(actionResult.error).toBe(
+      "This page only follows a Google sign-in. If you were invited to join a team, use the link from that invitation instead.",
+    );
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
+  });
+
+  it("Security review — a valid marker issued for a DIFFERENT user is rejected when presented by this user, even with the same browser cookie value", async () => {
+    const otherUserId = randomUUID();
+    createdUserIds.push(otherUserId);
+    await issueValidMarker(otherUserId);
+    // The cookie above is now set to otherUserId's real, valid token.
+    // Switch the mocked session to a different, unrelated user without
+    // touching the cookie jar — this is exactly "user A's marker, user B's
+    // session," e.g. a shared machine/browser profile, or signing out of A
+    // and into B within the marker's 10-minute lifetime.
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-foreign-marker-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+
+    const pageResult = await renderCompletePage();
+    expect(pageResult).toContain("Nothing to complete here");
+
+    const actionResult = await completeGoogleSignup(initialState, completeForm("Should Never Exist", "/dashboard"));
+    expect(actionResult.error).toBe(
+      "This page only follows a Google sign-in. If you were invited to join a team, use the link from that invitation instead.",
+    );
+    const membershipsForThisUser = await prisma.membership.findMany({ where: { userId } });
+    expect(membershipsForThisUser).toHaveLength(0);
+    // The other user's own marker/row is untouched by this rejection.
+    const otherMarker = await prisma.googleSignupMarker.findUnique({ where: { userId: otherUserId } });
+    expect(otherMarker).not.toBeNull();
+  });
+
+  it("Security review — an expired marker is rejected server-side even though the cookie value matches the stored token exactly", async () => {
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-expired-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    setMockAuthUser({ id: userId, email });
+    const token = randomUUID();
+    createdMarkerUserIds.push(userId);
+    // expiresAt in the past — simulates a client replaying a captured
+    // cookie value well past the cookie's own Max-Age, which the server
+    // never actually enforces on its own; only this stored, server-side
+    // expiry does.
+    await prisma.googleSignupMarker.create({
+      data: { userId, token, expiresAt: new Date(Date.now() - 60 * 1000) },
+    });
+    setMockGoogleSignupCookie(token);
+
+    const pageResult = await renderCompletePage();
+    expect(pageResult).toContain("Nothing to complete here");
+
+    const actionResult = await completeGoogleSignup(initialState, completeForm("Should Never Exist", "/dashboard"));
+    expect(actionResult.error).toBe(
+      "This page only follows a Google sign-in. If you were invited to join a team, use the link from that invitation instead.",
+    );
+    const memberships = await prisma.membership.findMany({ where: { userId } });
+    expect(memberships).toHaveLength(0);
   });
 
   it("redirects straight to `next` instead of showing the form when an OWNER membership already exists", async () => {
@@ -146,6 +464,7 @@ describe("Google staff sign-up completion screen", () => {
     createdUserIds.push(userId);
     const email = testEmail(`complete-create-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
     setMockAuthUser({ id: userId, email });
+    await issueValidMarker(userId);
 
     let caught: unknown;
     try {
@@ -166,6 +485,61 @@ describe("Google staff sign-up completion screen", () => {
     expect(subscription?.planKey).toBe("FREE");
   });
 
+  it("Pending-invitation question (documented, not resolved by this gate) — a valid marker still lets a user with an unrelated PENDING invitation create a standalone workspace; the invitation is untouched", async () => {
+    // The marker only proves "this session genuinely just completed a
+    // Google callback" — it says nothing about whether an invitation
+    // exists for this email, by design (see this file's own imports —
+    // nothing here ever looks up Invitation by email). This test exists
+    // to make that explicit and observable: a user who starts a bare
+    // Google sign-in (never following their own invitation link) reaches
+    // this screen exactly like a never-invited user would, and the
+    // product's intended behavior for this case is not established by
+    // the existing requirements — see the implementation report.
+    const userId = randomUUID();
+    createdUserIds.push(userId);
+    const email = testEmail(`complete-has-pending-invite-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
+    const unrelatedOrg = await prisma.organization.create({
+      data: { name: "Unrelated Invite Target", slug: `unrelated-invite-target-${randomUUID().slice(0, 8)}` },
+    });
+    const invitation = await prisma.invitation.create({
+      data: {
+        organizationId: unrelatedOrg.id,
+        email,
+        role: Role.MEMBER,
+        token: randomUUID(),
+        status: "PENDING",
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        invitedById: fixtures.owner.id,
+      },
+    });
+    createdInvitationIds.push(invitation.id);
+
+    setMockAuthUser({ id: userId, email });
+    await issueValidMarker(userId);
+
+    let caught: unknown;
+    try {
+      await completeGoogleSignup(initialState, completeForm("Standalone Despite Invite", "/dashboard"));
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RedirectSignal);
+
+    const memberships = await prisma.membership.findMany({ where: { userId, role: Role.OWNER } });
+    expect(memberships).toHaveLength(1);
+    const standaloneOrg = await prisma.organization.findUnique({ where: { id: memberships[0]!.organizationId } });
+    expect(standaloneOrg?.name).toBe("Standalone Despite Invite");
+
+    // The invitation is completely unaffected — still PENDING, still
+    // pointing at the unrelated org, never looked up or touched.
+    const invitationAfter = await prisma.invitation.findUnique({ where: { id: invitation.id } });
+    expect(invitationAfter?.status).toBe("PENDING");
+    const unrelatedMembership = await prisma.membership.findFirst({ where: { organizationId: unrelatedOrg.id, userId } });
+    expect(unrelatedMembership).toBeNull();
+
+    await prisma.organization.delete({ where: { id: unrelatedOrg.id } });
+  });
+
   it("rejects a missing workspace name without creating anything", async () => {
     const userId = randomUUID();
     createdUserIds.push(userId);
@@ -184,6 +558,10 @@ describe("Google staff sign-up completion screen", () => {
     createdUserIds.push(userId);
     const email = testEmail(`complete-retry-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
     setMockAuthUser({ id: userId, email });
+    // Set once, like a real shared browser cookie across every one of
+    // these "tabs" — never consumed/cleared (see
+    // google-signup-completion-gate.ts's own doc comment for why).
+    await issueValidMarker(userId);
 
     const attempt = async () => {
       try {
@@ -208,6 +586,8 @@ describe("Google staff sign-up completion screen", () => {
     createdUserIds.push(userId);
     const email = testEmail(`complete-concurrent-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
     setMockAuthUser({ id: userId, email });
+    // Both "tabs" share the same browser cookie jar in reality — set once.
+    await issueValidMarker(userId);
 
     const attempt = async () => {
       try {
@@ -250,6 +630,7 @@ describe("Google staff sign-up completion screen", () => {
     // createPersonalOrganizationAndMembership's — and nothing else.
     await prisma.user.create({ data: { id: userId, email, name: "Failure Test" } });
     setMockAuthUser({ id: userId, email });
+    await issueValidMarker(userId);
 
     // Simulated application-level rejection, no real DB interaction — the
     // same vi.spyOn(prisma, "$transaction") convention already used
@@ -337,6 +718,7 @@ describe("Google staff sign-up completion screen", () => {
     createdUserIds.push(userId);
     const email = testEmail(`race-google-first-${randomUUID().slice(0, 8)}`, TEST_EMAIL_DOMAIN, fixtures.runId);
     setMockAuthUser({ id: userId, email });
+    await issueValidMarker(userId);
 
     let caught: unknown;
     try {

@@ -71,6 +71,22 @@ function getAppBaseUrl(): string {
  * identity, never Google Drive/Calendar/etc. access, and never persists
  * `session.provider_token`/`provider_refresh_token` anywhere.
  *
+ * `queryParams: { prompt: "select_account" }` — forwarded as-is to
+ * Google's own `/o/oauth2/v2/auth` endpoint (the standard, Google-
+ * documented way to force its account chooser even when the browser
+ * already has exactly one active Google session) via
+ * signInWithOAuth()'s own passthrough mechanism. This only changes which
+ * screen Google shows before the person picks an account — it has no
+ * effect on Supabase's own identity/account-linking behavior, which
+ * still runs entirely after Google returns a verified email, and no
+ * effect on any check in src/app/auth/callback/route.ts, all of which
+ * continue to key off the resulting Supabase auth user id exactly as
+ * before. Without this, a returning visitor with one active Google
+ * session is signed in to that account silently, with no chance to pick
+ * a different one — acceptable for most logins, but worth letting the
+ * person override deliberately rather than only ever offering the
+ * account Google already has active.
+ *
  * signInWithOAuth() itself makes no network call — it only builds a URL —
  * so a `{ error }` result here would only ever come from this app's own
  * code (an invalid provider name, a malformed redirectTo), never from
@@ -134,7 +150,7 @@ export async function signInWithGoogle(
   const supabase = await createClient();
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: "google",
-    options: { redirectTo: callbackUrl },
+    options: { redirectTo: callbackUrl, queryParams: { prompt: "select_account" } },
   });
 
   if (error || !data?.url) {

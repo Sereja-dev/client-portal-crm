@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { vi } from "vitest";
+import { AuthSessionMissingError, AuthApiError } from "@supabase/supabase-js";
 import {
   getMockAuthUser,
   setMockAuthUser,
@@ -11,6 +12,8 @@ import {
   recordMockOAuthSignInCall,
   mockCookies,
   recordMockSignOutCall,
+  consumeMockSignOutFailure,
+  consumeMockGetUserFailure,
   type MockSignOutCall,
 } from "../support/auth-mock";
 import { mockUploadAttachmentObject, mockRemoveAttachmentObject, mockCreateAttachmentSignedUrl } from "../support/storage-mock";
@@ -89,8 +92,26 @@ vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
     auth: {
       async getUser() {
+        // Sign-out-reliability correction, follow-up — see
+        // setMockGetUserFailure()'s own doc comment: this is the
+        // real response SHAPE (`{ data: { user: null }, error }`),
+        // using the real AuthSessionMissingError/AuthApiError classes,
+        // not a hand-rolled stand-in.
+        const failure = consumeMockGetUserFailure();
+        if (failure?.mode === "session_missing") {
+          return { data: { user: null }, error: new AuthSessionMissingError() };
+        }
+        if (failure?.mode === "other_error") {
+          return {
+            data: { user: null },
+            error: new AuthApiError("simulated transient auth error, no real Supabase call involved", 500, "unknown"),
+          };
+        }
         const user = getMockAuthUser();
-        return { data: { user: user ? { ...user, user_metadata: user.user_metadata ?? {} } : null } };
+        return {
+          data: { user: user ? { ...user, user_metadata: user.user_metadata ?? {} } : null },
+          error: null,
+        };
       },
       // Correction (Portal Analytics persistence foundation, verification
       // gap): a real Supabase signOut() clears the session — leaving the
@@ -105,6 +126,17 @@ vi.mock("@/lib/supabase/server", () => ({
         // assert on it directly; see recordMockSignOutCall()'s own doc
         // comment.
         recordMockSignOutCall(options);
+        // Sign-out-reliability correction — see
+        // setMockSignOutFailure()'s own doc comment for the two distinct
+        // failure shapes this simulates and why "resolve_error_no_clear"
+        // deliberately does NOT clear the mock identity.
+        const failure = consumeMockSignOutFailure();
+        if (failure?.mode === "throw") {
+          throw new Error("simulated signOut failure, no real Supabase call involved");
+        }
+        if (failure?.mode === "resolve_error_no_clear") {
+          return { error: { message: "simulated signOut failure, no real Supabase call involved" } };
+        }
         setMockAuthUser(null);
         return { error: null };
       },
