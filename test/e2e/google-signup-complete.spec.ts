@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 import { dbQuery } from "./fixtures";
-import { injectTestSession } from "../support/e2e-session";
+import { injectTestSession, injectGoogleSignupMarker } from "../support/e2e-session";
 import { testEmail } from "../support/run-id";
 import { TEST_EMAIL_DOMAIN } from "../support/env";
 
@@ -38,6 +38,9 @@ async function cleanupIdentity(userId: string) {
     await dbQuery("customStatusDefinition", "deleteMany", { where: { organizationId: { in: organizationIds } } });
     await dbQuery("organization", "deleteMany", { where: { id: { in: organizationIds } } });
   }
+  // GoogleSignupMarker has no FK/cascade to User (see its schema.prisma
+  // comment) — deleting the user row alone would leave this orphaned.
+  await dbQuery("googleSignupMarker", "deleteMany", { where: { userId } });
   await dbQuery("user", "deleteMany", { where: { id: userId } });
 }
 
@@ -118,6 +121,7 @@ test.describe("Google staff sign-up completion — desktop", () => {
   }) => {
     const identity = newIdentity();
     await injectTestSession(context, identity, baseURL!);
+    await injectGoogleSignupMarker(context, identity, baseURL!);
 
     try {
       await page.goto("/signup/complete");
@@ -148,6 +152,7 @@ test.describe("Google staff sign-up completion — desktop", () => {
   test("keyboard-only: Tab reaches the workspace-name field and Enter submits it", async ({ page, context, baseURL }) => {
     const identity = newIdentity();
     await injectTestSession(context, identity, baseURL!);
+    await injectGoogleSignupMarker(context, identity, baseURL!);
 
     try {
       await page.goto("/signup/complete");
@@ -170,6 +175,7 @@ test.describe("Google staff sign-up completion — desktop", () => {
   }) => {
     const identity = newIdentity();
     await injectTestSession(context, identity, baseURL!);
+    await injectGoogleSignupMarker(context, identity, baseURL!);
 
     try {
       await page.goto("/signup/complete");
@@ -194,6 +200,7 @@ test.describe("Google staff sign-up completion — mobile", () => {
   test("the form and its button stay visible and fit the viewport", async ({ page, context, baseURL }) => {
     const identity = newIdentity();
     await injectTestSession(context, identity, baseURL!);
+    await injectGoogleSignupMarker(context, identity, baseURL!);
 
     try {
       await page.goto("/signup/complete");
@@ -206,6 +213,36 @@ test.describe("Google staff sign-up completion — mobile", () => {
       const box = await button.boundingBox();
       expect(box).not.toBeNull();
       expect(box!.x + box!.width).toBeLessThanOrEqual(MOBILE_VIEWPORT.width);
+    } finally {
+      await cleanupIdentity(identity.id);
+    }
+  });
+});
+
+test.describe("Google staff sign-up completion — no valid marker (Signup-complete provenance correction)", () => {
+  test("an authenticated zero-membership identity with no Google signup marker never sees or can submit the workspace form, and gains no workspace", async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    const identity = newIdentity();
+    // Deliberately no injectGoogleSignupMarker() call — this is the exact
+    // session shape hasValidGoogleSignupMarker() exists to reject: real
+    // authentication, zero membership, but no record of having actually
+    // come from a Google callback.
+    await injectTestSession(context, identity, baseURL!);
+
+    try {
+      await page.goto("/signup/complete");
+
+      await expect(page.getByRole("heading", { name: "Nothing to complete here" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Name your workspace" })).not.toBeVisible();
+      await expect(page.getByLabel("Workspace name")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Create workspace" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Sign out and sign up" })).toBeVisible();
+
+      const memberships = await dbQuery("membership", "findMany", { where: { userId: identity.id } });
+      expect(memberships).toHaveLength(0);
     } finally {
       await cleanupIdentity(identity.id);
     }
