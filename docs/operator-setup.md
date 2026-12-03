@@ -425,6 +425,30 @@ exactly one command — `npm run prisma:prod:status` — and nothing else.
   `npm run prisma:prod:deploy`, and it cannot apply a migration even if
   it tried to — this is enforced at both the workflow level (the command
   literally isn't there) and the database level (the role can't write).
+- **Requires a third Production Environment secret as of Database
+  Environment Safety Phase 3's target-verification guard:**
+  `PRODUCTION_SUPABASE_PROJECT_REF`, alongside the two existing
+  `PRODUCTION_DATABASE_URL_READONLY`/`PRODUCTION_DIRECT_URL_READONLY`
+  secrets — `scripts/prisma-production.mjs` now requires it for every
+  caller, this workflow included, and refuses before ever attempting a
+  database connection if it's missing. It's the same non-secret Supabase
+  project reference described in "Target verification" above, obtained
+  and confirmed the same way, configured as a GitHub Environment secret
+  on this repository's **Production** environment (Settings →
+  Environments → Production → secrets) rather than in a local file.
+  **This secret must be configured there before this workflow's updated
+  version is ever triggered** — otherwise the workflow fails for a
+  configuration reason (a missing variable), not a real migration-status
+  signal. The "Materialize ephemeral Production read-only env file"
+  step's own explicit check distinguishes the two in its failure message
+  (`::error::... configuration gap, not a migration-status signal...`),
+  checked before the file is ever written and before any database
+  connection is attempted. **As of this writing, that secret has not been
+  configured or independently verified in the repository's Production
+  environment** — doing so remains open, requires the repository owner's
+  own action against the real GitHub Environment settings, and is
+  separate from merging the code change that introduces this
+  requirement.
 - **A pending migration makes the workflow fail.** This is intentional —
   Prisma's own exit code (`0` up to date, `1` pending, confirmed
   empirically) is the job's pass/fail signal, unparsed. A failing run
