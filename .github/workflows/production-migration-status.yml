@@ -25,6 +25,14 @@ name: Production Migration Status
 # SELECT on `_prisma_migrations` only — no write/DDL privilege exists for
 # this role at the database level either, confirmed empirically against
 # real PostgreSQL before this role was created in Production).
+#
+# Requires three Production Environment secrets:
+# PRODUCTION_DATABASE_URL_READONLY, PRODUCTION_DIRECT_URL_READONLY, and
+# PRODUCTION_SUPABASE_PROJECT_REF — the third added by Database
+# Environment Safety Phase 3's target-verification guard, which this
+# script's own caller (any caller, this workflow included) must now
+# supply before it will proceed. See the "Materialize ephemeral
+# Production read-only env file" step below.
 
 on:
   deployment_status:
@@ -120,15 +128,47 @@ jobs:
       # which Bash never re-parses as script syntax — safe for any byte
       # sequence the secret could ever contain (a literal newline is the
       # one exception, which no valid Postgres connection string has).
+      # Database Environment Safety Phase 3 — scripts/prisma-production.mjs
+      # now also requires PRODUCTION_SUPABASE_PROJECT_REF (see
+      # docs/operator-setup.md's own "Target verification" section): it
+      # verifies DATABASE_URL and DIRECT_URL both identify that same
+      # project and database before ever spawning Prisma, for every
+      # caller of this script, CI included — there is no separate,
+      # weaker path for this workflow. A third Production-scoped
+      # Environment secret of the same name supplies it here, fetched
+      # and validated the same way as the two existing secrets below. A
+      # project reference is an identifier, not a database credential
+      # (it's the same string already public in NEXT_PUBLIC_SUPABASE_URL)
+      # — but it still comes from this repository's existing Production
+      # Environment secret store, matching the established convention,
+      # never hardcoded or invented here.
       - name: Materialize ephemeral Production read-only env file
         env:
           DB_URL_SECRET: ${{ secrets.PRODUCTION_DATABASE_URL_READONLY }}
           DIRECT_URL_SECRET: ${{ secrets.PRODUCTION_DIRECT_URL_READONLY }}
+          PROJECT_REF_SECRET: ${{ secrets.PRODUCTION_SUPABASE_PROJECT_REF }}
         run: |
           set -euo pipefail
+          # Checked here, before writing or touching anything, so a
+          # missing secret fails as an explicit configuration problem —
+          # distinct from the later step's own real migration-status
+          # signal — and never reaches a database connection attempt at
+          # all. `::error::` surfaces this prominently in the Actions UI,
+          # not merely as a generic non-zero exit buried in step logs.
+          # `${PROJECT_REF_SECRET:-}` (not a bare `$PROJECT_REF_SECRET`)
+          # is deliberate: under `set -u`, referencing a variable that
+          # were ever truly unset (as opposed to set-but-empty) would
+          # itself abort with "unbound variable" instead of reaching
+          # this intended diagnostic — confirmed directly by a focused
+          # local test exercising exactly that case.
+          if [ -z "${PROJECT_REF_SECRET:-}" ]; then
+            echo "::error::PRODUCTION_SUPABASE_PROJECT_REF is not configured as a Production environment secret. This is a workflow configuration gap, not a migration-status signal — the target-verification guard in scripts/prisma-production.mjs now requires it for every caller. Configure it (the Supabase project reference, confirmed once against the dashboard — see docs/operator-setup.md's own \"Target verification\" section) before this check can run." >&2
+            exit 1
+          fi
           {
             printf 'DATABASE_URL=%s\n' "$DB_URL_SECRET"
             printf 'DIRECT_URL=%s\n' "$DIRECT_URL_SECRET"
+            printf 'PRODUCTION_SUPABASE_PROJECT_REF=%s\n' "$PROJECT_REF_SECRET"
           } > .env.production.db.local
           chmod 600 .env.production.db.local
 

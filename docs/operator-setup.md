@@ -224,7 +224,7 @@ Phases 1-2):
 | `.env` | Local/dev only | Never a Production `DATABASE_URL`/`DIRECT_URL`/`SUPABASE_SERVICE_ROLE_KEY` — not even temporarily. Auto-loaded by the Prisma CLI (`dotenv/config`) and, as the lowest-priority fallback, by Next.js. |
 | `.env.local` | Local/dev only | Same rule as `.env`. Beware: `vercel env pull`/`vercel dev` write real values for whichever environment is linked (Production, for this project) straight into this file, and for `next dev`/`next build`, Next.js's own precedence puts it **above** plain `.env` — re-comment `DATABASE_URL`/`DIRECT_URL`/`SUPABASE_SERVICE_ROLE_KEY` here after every `vercel env pull`. |
 | `.env.production.local` | Nothing sensitive | **Do NOT use this for Production database secrets.** Despite the name, this is one of Next.js's own reserved env-file names — auto-loaded locally during any "production mode" run (`npm run build`, `next build`, `next start`), so anything real here leaks into an ordinary local build. |
-| `.env.production.db.local` | Production `DATABASE_URL`/`DIRECT_URL` ONLY | The one real Production DB credential file. Matches none of Next.js's reserved patterns, so it is **never** auto-loaded by `next dev`/`next build`/`next start` — read only by `scripts/prisma-production.mjs` (`npm run prisma:prod:status` / `npm run prisma:prod:deploy`). |
+| `.env.production.db.local` | Production `DATABASE_URL`/`DIRECT_URL`, plus `PRODUCTION_SUPABASE_PROJECT_REF` | The one real Production DB credential file. Matches none of Next.js's reserved patterns, so it is **never** auto-loaded by `next dev`/`next build`/`next start` — read only by `scripts/prisma-production.mjs` (`npm run prisma:prod:status` / `npm run prisma:prod:deploy`). `PRODUCTION_SUPABASE_PROJECT_REF` is not a secret (same category of value as `NEXT_PUBLIC_SUPABASE_URL`) — see "Target verification" below. |
 | Vercel Project Settings → Environment Variables | Production app/runtime secrets | What the real deployed app actually uses — entirely independent of every local file above (Vercel builds from a fresh git checkout; no local `.env*` file is ever uploaded or read). |
 
 All of the above are gitignored (`.env*`, except `.env.example`/
@@ -237,8 +237,11 @@ authorization).
 Operating against the production database (checking migration status,
 running the backfill script) requires `DATABASE_URL`/`DIRECT_URL` in
 `.env.production.db.local`, per the [README's own Environment variables table](../README.md#environment-variables)
-(Supabase → Project Settings → Database → Connection string). A few
-rules, reinforced by an actual incident during Sale-Ready Phase E, E1:
+(Supabase → Project Settings → Database → Connection string), **and now
+also `PRODUCTION_SUPABASE_PROJECT_REF`** — see "Target verification"
+immediately below; both `prisma:prod:status` and `prisma:prod:deploy`
+refuse to run without it. A few rules, reinforced by an actual incident
+during Sale-Ready Phase E, E1:
 
 - Production secrets must never be printed to a shell, logged, or pasted
   into a chat/AI session — not even partially. If one is exposed this
@@ -266,6 +269,145 @@ rules, reinforced by an actual incident during Sale-Ready Phase E, E1:
   both refuse to run at all if `.env.production.db.local` is missing or
   incomplete, and never fall back to any other `.env` file.
 
+### Target verification (Database Environment Safety Phase 3)
+
+`prisma.config.ts`'s own `datasource.url` is `DIRECT_URL` only — every
+Prisma CLI operation (`status`, `deploy`) reads that and never
+`DATABASE_URL` at all. The running application (`src/lib/prisma.ts`)
+reads `DATABASE_URL` instead. Before this phase, nothing checked that
+the two actually name the same Supabase project — only that both were
+non-empty strings.
+
+**What changed:** `.env.production.db.local` now also requires
+`PRODUCTION_SUPABASE_PROJECT_REF` — a Supabase project reference, not a
+secret (the same category of value already public in
+`NEXT_PUBLIC_SUPABASE_URL`). Before spawning Prisma for either `status`
+or `deploy`, `scripts/prisma-production.mjs` parses the project
+reference out of both `DIRECT_URL` and `DATABASE_URL` — supporting both
+a direct connection (`db.<ref>.supabase.co`, ref in the hostname) and a
+shared-pooler connection (`<pooler-host>`, ref in the username as
+`<role>.<ref>` — the pooler host itself is shared across many unrelated
+projects and proves nothing on its own) — and refuses to run at all
+unless all three (DIRECT_URL's project, DATABASE_URL's project, and
+`PRODUCTION_SUPABASE_PROJECT_REF`) agree exactly. Any ambiguous shape
+(an unrecognized host, an unparsable URL, a pooler username that isn't
+cleanly `<role>.<ref>`) is also a refusal, never a guess.
+
+**Query-parameter overrides, checked against the real drivers, not
+assumed:** a `?host=` query parameter overrides the URL's own authority
+hostname entirely for *both* real paths — confirmed empirically against
+the installed `pg`/`pg-connection-string` (the application runtime's own
+driver) and this installed Prisma version's migration engine alike (via
+`prisma migrate status` against synthetic, unreachable hosts) — so the
+override, not the authority hostname, is what gets checked whenever it's
+present, and a duplicate `host=` (which the two real parsers resolve
+differently from a naive first-match read) is refused outright rather
+than guessed. A `?user=` parameter on a shared-pooler URL is refused
+**outright whenever present at all**, never resolved to a value: tested
+directly against a local, non-production Postgres with a `?user=`
+override naming a nonexistent role, `pg` honored the override and failed
+authenticating as it, while the migration engine ignored the override
+entirely and connected as the authority username instead — a confirmed,
+genuine divergence between the two paths that makes picking a single
+"effective" value unsafe for the function that checks both URLs.
+
+**How an operator supplies `PRODUCTION_SUPABASE_PROJECT_REF` safely:**
+open the Supabase dashboard, confirm by project name and organization
+(never by memory or a URL fragment) that you are looking at the project
+actually used for Production, then copy its Reference ID from Project
+Settings → General — displayed there unmasked, since it is not a
+secret — into `.env.production.db.local` alongside `DATABASE_URL`/
+`DIRECT_URL`.
+
+**Database names, not only the project, are checked too — and only one
+supported format is accepted:** matching project references establish
+only that `DIRECT_URL` and `DATABASE_URL` would reach the same Supabase
+*project* — a project can hold more than one database, so a passing
+check also requires the two URLs' own database names (the path segment
+after the final `/`) to be identical. There is no operator-supplied
+"expected database name" to compare against, unlike the project
+reference — the two URLs agreeing with each other is the whole
+requirement.
+
+Only a single, plain, unencoded segment is accepted — the ordinary
+documented Supabase format (the dashboard's own default is literally
+`postgres`; a custom name is an ordinary Postgres identifier, letters/
+digits/underscore/hyphen). No path at all, a bare `/`, a percent-encoded
+character anywhere in the name, or more than one path segment are all
+refused outright, never normalized — confirmed, not merely cautious:
+decoding a percent-encoded path was directly shown to let two genuinely
+different real database names (`"my%2Fdb"` and `"my/db"`, which neither
+`pg` nor the installed migration engine ever decodes) compare as equal.
+An empty path was separately shown to default differently on the two
+real paths — `pg` defaults to the connecting *username*, the migration
+engine to a fixed `"postgres"` regardless of username — so neither can
+be assumed either. A real connection string with a plain database name
+is completely unaffected by any of this.
+
+**What this check proves, and what it does not — important, read this
+before trusting a passing result:** `PRODUCTION_SUPABASE_PROJECT_REF`
+lives in the exact same file (`.env.production.db.local`) as the URLs it
+is checked against. A passing check means those three values are
+internally consistent with each other — it does **not** mean an
+independent source confirms this is actually the Production project.
+If an operator mistakenly populated the entire file from the wrong
+Supabase project — URLs and reference together — the check would pass
+cleanly while being wrong. Internal consistency within one file is not
+independent confirmation.
+
+**The concrete independent step this calls for:** before running either
+command, separately open Vercel's Project Settings → Environment
+Variables for the Production environment and read its own
+`NEXT_PUBLIC_SUPABASE_URL` value (`https://<ref>.supabase.co`) — a
+source entirely outside `.env.production.db.local`, maintained by
+whoever configured the real deployed app. Confirm its `<ref>` matches
+`PRODUCTION_SUPABASE_PROJECT_REF` byte-for-byte. Agreement between these
+two *independently sourced* values is meaningfully stronger evidence
+than the file being self-consistent; disagreement means stop and
+resolve the discrepancy before running anything, rather than trusting
+either source alone.
+
+**What this does NOT establish, stated precisely so it is never
+overclaimed:** `NEXT_PUBLIC_SUPABASE_URL` and `DATABASE_URL` are two
+separate values, stored separately in Vercel's own Environment
+Variables, set by whoever configured the deployment — nothing forces
+them to agree. Confirming `NEXT_PUBLIC_SUPABASE_URL`'s reference matches
+is a useful, correlated signal (the same operator who configures one
+typically configures the other consistently), not a mechanical proof
+that Vercel's own stored `DATABASE_URL` — the actual value the deployed
+application uses at runtime — targets the same project. Verifying that
+directly would require either reading `DATABASE_URL`'s real value from
+Vercel (a secret, out of scope for this check and for this review) or a
+live, already-deployed endpoint that safely self-reports its own
+resolved project identity without exposing the connection string —
+no such endpoint exists in this application today. **The production
+Vercel runtime's actual effective `DATABASE_URL` is not independently
+verified by anything in this guard, or by the Vercel cross-check above.**
+The Supabase-dashboard confirmation described above
+remains necessary too — this Vercel cross-check supplements it, it does
+not replace confirming project identity in the dashboard itself.
+
+**What it does not replace:** `npm run prisma:prod:status` is still a
+real, separately-authorized connection to the production database (read
+-only) — target verification happens first, inside the same command,
+but status/deploy still require their own explicit go-ahead each time
+they're run. Target verification also does not review *which*
+migrations are pending, or whether any earlier one is in a failed/
+unresolved state — that is still `prisma:prod:status`'s own full output,
+to be read in full before any `deploy`. It says nothing about whether a
+recent backup or point-in-time-recovery option exists for the actual
+project in question — Supabase's dashboard (Database → Backups) is the
+place to confirm that, and this document does not assert that a backup
+exists, that a migration is currently pending, or that any other
+environment shares this project's database — each of those is specific
+to the real project at the time you check it. And it has no bearing on
+whether or when any PR introducing a migration is merged, or on whether
+the feature gated behind that migration is ever turned on — applying a
+production migration, merging its PR, and enabling the feature it
+supports (e.g. flipping a feature flag) are three separate decisions,
+each requiring its own explicit authorization, in the order described
+in this file's "Sequencing for schema-changing releases" section above.
+
 ### Automated Production migration-status safeguard
 
 Pre-Launch Audit P2 (durable migration-state safeguard). The **Production
@@ -283,6 +425,30 @@ exactly one command — `npm run prisma:prod:status` — and nothing else.
   `npm run prisma:prod:deploy`, and it cannot apply a migration even if
   it tried to — this is enforced at both the workflow level (the command
   literally isn't there) and the database level (the role can't write).
+- **Requires a third Production Environment secret as of Database
+  Environment Safety Phase 3's target-verification guard:**
+  `PRODUCTION_SUPABASE_PROJECT_REF`, alongside the two existing
+  `PRODUCTION_DATABASE_URL_READONLY`/`PRODUCTION_DIRECT_URL_READONLY`
+  secrets — `scripts/prisma-production.mjs` now requires it for every
+  caller, this workflow included, and refuses before ever attempting a
+  database connection if it's missing. It's the same non-secret Supabase
+  project reference described in "Target verification" above, obtained
+  and confirmed the same way, configured as a GitHub Environment secret
+  on this repository's **Production** environment (Settings →
+  Environments → Production → secrets) rather than in a local file.
+  **This secret must be configured there before this workflow's updated
+  version is ever triggered** — otherwise the workflow fails for a
+  configuration reason (a missing variable), not a real migration-status
+  signal. The "Materialize ephemeral Production read-only env file"
+  step's own explicit check distinguishes the two in its failure message
+  (`::error::... configuration gap, not a migration-status signal...`),
+  checked before the file is ever written and before any database
+  connection is attempted. **As of this writing, that secret has not been
+  configured or independently verified in the repository's Production
+  environment** — doing so remains open, requires the repository owner's
+  own action against the real GitHub Environment settings, and is
+  separate from merging the code change that introduces this
+  requirement.
 - **A pending migration makes the workflow fail.** This is intentional —
   Prisma's own exit code (`0` up to date, `1` pending, confirmed
   empirically) is the job's pass/fail signal, unparsed. A failing run

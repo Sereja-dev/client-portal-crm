@@ -436,13 +436,26 @@ describe("real seed entry point (prisma/seed.ts) — synthetic values only, no r
       SEED_ALLOWED_SUPABASE_PROJECT_REF: undefined,
       SEED_ALLOW_REMOTE_TARGET: undefined,
     });
-    // Nothing is actually listening on 127.0.0.1:54321 in this test run (no
-    // `supabase start`), so this fails — but only once past the guard, via
-    // a real attempt to reach that exact loopback address, never via
-    // SeedTargetNotAllowedError and never via any remote host.
+    // This fails only once past the guard, via a real attempt to reach
+    // that exact loopback address — never via SeedTargetNotAllowedError
+    // and never via any remote host. What that downstream failure looks
+    // like is environment-dependent, not something this test controls or
+    // should assume: if no local Supabase stack is running, the attempt
+    // never completes a connection at all (ECONNREFUSED / "fetch
+    // failed"); if a real local stack happens to already be running (as
+    // it legitimately may be on a developer's own machine, independent
+    // of this test), the real local GoTrue rejects this test's synthetic,
+    // never-real SUPABASE_SERVICE_ROLE_KEY with its own auth error
+    // (`bad_jwt`) instead — a real local connection, correctly reached by
+    // following the exact classification this test exists to verify.
+    // Either outcome equally proves the guard let a genuinely local
+    // target through; asserting one specific failure shape over the
+    // other would make this test depend on whatever happens to be
+    // running on the developer's machine at the moment it's run, which
+    // is not this test's own concern.
     expect(result.failed).toBe(true);
     expect(result.stderr).not.toContain("SeedTargetNotAllowedError");
-    expect(result.stderr).toMatch(/ECONNREFUSED|fetch failed/);
+    expect(result.stderr).toMatch(/ECONNREFUSED|fetch failed|bad_jwt/);
     expect(result.stderr).not.toContain(".supabase.co");
   }, 20_000);
 });
