@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { parseSearchParam, type RawSearchParams } from "@/lib/list-params";
 import { sanitizeRedirectPath } from "@/lib/safe-redirect";
+import { isGoogleAuthEnabled } from "@/lib/auth/google-auth-enabled";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { LoginForm } from "./login-form";
 
@@ -42,7 +43,7 @@ export default async function LoginPage({
           Your session expired. Sign in again to continue.
         </p>
       )}
-      <LoginForm redirectTo={redirectTo} />
+      <LoginForm redirectTo={redirectTo} googleAuthEnabled={isGoogleAuthEnabled()} />
     </AuthShell>
   );
 }

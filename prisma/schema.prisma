@@ -5226,3 +5226,51 @@ enum SignupRecordedVia {
   LIVE
   BACKFILL
 }
+
+/**
+ * Signup-complete provenance correction — a security review found that
+ * the original /signup/complete gate checked only for the PRESENCE of an
+ * httpOnly cookie, never its value, which proves nothing: HttpOnly stops
+ * JavaScript from reading or setting a cookie, but it does not stop a
+ * client from sending any cookie value it likes in a manually-crafted
+ * request (curl, devtools "edit and resend", etc.) to its own origin.
+ * Any authenticated, zero-membership session could therefore forge
+ * "I just completed Google sign-in" simply by sending
+ * `Cookie: google_signup_pending=anything`.
+ *
+ * This table is the fix: `token` is an unguessable random value the
+ * client cannot reproduce, and the authoritative check
+ * (hasValidGoogleSignupMarker in
+ * src/lib/auth/google-signup-completion-gate.ts) looks up the row by the
+ * CURRENT, already-verified Supabase auth user id (never by the token
+ * itself), then compares the stored token against the one in the
+ * cookie. Binding the lookup to the verified userId, not the token
+ * alone, is what correctly rejects a marker minted for a different
+ * account: if user A's browser retains the cookie after A signs out and
+ * B signs in, B's lookup finds no row at all (there is at most one row
+ * per userId — see the @unique below and the upsert in
+ * markGoogleSignupPending), regardless of what the leftover cookie
+ * still says. `expiresAt` is checked server-side on every read, not only
+ * relied on via the cookie's own Max-Age (which is a browser-side
+ * instruction a client can simply ignore when replaying a captured
+ * cookie value directly).
+ *
+ * One row per user (upserted, not appended, on each new Google callback)
+ * — a repeat attempt simply overwrites the previous token/expiry rather
+ * than accumulating rows. Not deleted on successful completion:
+ * hasAnyStaffMembership() already makes any further use a no-op once a
+ * workspace exists, and this table has no retention job, the same as
+ * Invitation rows never being purged either — see this app's README/
+ * data-retention conventions for that existing, unrelated tradeoff.
+ */
+model GoogleSignupMarker {
+  id String @id @default(uuid()) @db.Uuid
+
+  userId String @unique @db.Uuid
+  token  String @unique
+
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}

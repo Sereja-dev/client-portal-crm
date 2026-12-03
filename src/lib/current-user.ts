@@ -150,6 +150,60 @@ async function uniqueOrganizationSlug(
 type ProvisioningUser = { id: string; name: string; email: string };
 
 /**
+ * Google Auth Review Correction 2 — per-user Postgres advisory lock shared
+ * by EVERY writer of this user's own staff Membership rows that must be
+ * serialized against each other, not just the Google-completion path.
+ *
+ * Correction 1 (the pg_advisory_xact_lock originally added directly inside
+ * createPersonalOrganizationAndMembership's transaction below) only
+ * serialized Google-completion attempts against OTHER Google-completion
+ * attempts for the same user — it did nothing against
+ * acceptInvitationAction's own, separate transaction
+ * (src/app/invite/[token]/actions.ts), which grants a Membership via
+ * `tx.membership.upsert(...)` and never took any lock at all. Under real
+ * Postgres read-committed isolation, that gap is real: Google-completion's
+ * own "does a membership already exist" check could observe none, while
+ * invitation-acceptance's entirely separate, unlocked transaction commits
+ * a membership for the same user in between that check and
+ * Google-completion's own commit — leaving the user with both the
+ * legitimately invited membership AND a spurious personal organization.
+ * (Traced from code and Postgres transaction semantics; not reproduced
+ * against a real multi-connection Postgres — see this correction's own
+ * test file doc comments for exactly what is and isn't established.)
+ *
+ * Centralizing the lock key here, rather than letting each call site
+ * build its own hashtextextended() string, is deliberate: two independently
+ * typed key strings that are SUPPOSED to be identical are exactly the kind
+ * of thing that silently drifts apart in a later edit — this makes that
+ * class of mistake a compile-time import, not a stringly-typed coincidence.
+ * Every caller must acquire this INSIDE its own transaction, as close to
+ * the first statement as practical, and must re-run its own authoritative
+ * existence check AFTER acquiring it — acquiring the lock and then trusting
+ * an existence check done before acquiring it defeats the whole point.
+ *
+ * Lock ordering / deadlock analysis: this is the ONLY advisory lock either
+ * participating transaction (createPersonalOrganizationAndMembership below,
+ * acceptInvitationAction) ever takes — neither calls into
+ * src/lib/billing/enforcement.ts's organization-scoped capacity locks or
+ * src/lib/permissions/management.ts's role-scoped lock, so there is no
+ * cycle to analyze between this lock and those: two different lock types
+ * can only deadlock if some transaction takes both in one order while
+ * another takes them in the reverse order, which cannot happen here since
+ * neither of these two transactions ever takes a second lock. Keyed
+ * strictly by userId (never organizationId or anything broader), so a
+ * request for one user can never block behind a lock held for a different
+ * user's concurrent request. `pg_advisory_xact_lock` is also reentrant
+ * within one session, so there is no self-deadlock risk even if a future
+ * caller ends up acquiring it twice in the same transaction.
+ */
+export async function lockUserForMembershipProvisioning(
+  tx: Prisma.TransactionClient,
+  userId: string,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${userId} || ':' || 'membership-provisioning', 0))`;
+}
+
+/**
  * The one transaction body every getOrCreateOrganizationId() attempt runs
  * — extracted only so Stability Correction F1's bounded single retry
  * (below) can invoke the exact same logic a second time without
@@ -160,8 +214,23 @@ async function createPersonalOrganizationAndMembership(
   trimmedPreferredName: string | undefined,
 ): Promise<string> {
   return prisma.$transaction(async (tx) => {
+    // See lockUserForMembershipProvisioning's own doc comment above for
+    // exactly what this does and does not protect against, and why it
+    // must be shared with acceptInvitationAction rather than kept as its
+    // own locally-built key.
+    await lockUserForMembershipProvisioning(tx, user.id);
+
+    // Google Auth Review Correction 1 — checks for ANY existing
+    // membership, not only an OWNER one: a caller must never create a
+    // second organization for a user who already belongs to one as a
+    // MEMBER or ADMIN. Every pre-existing caller of this function only
+    // ever invokes it for a genuinely brand-new identity (zero
+    // memberships of any role), so broadening this check changes nothing
+    // for them; it only protects a caller — see
+    // src/app/(auth)/signup/complete/actions.ts's completeGoogleSignup —
+    // that re-checks eligibility right at this mutation boundary.
     const existing = await tx.membership.findFirst({
-      where: { userId: user.id, role: Role.OWNER },
+      where: { userId: user.id },
       select: { organizationId: true },
     });
     if (existing) {
@@ -249,11 +318,29 @@ export function isMembershipUserForeignKeyViolation(
 }
 
 /**
- * Resolves the organization the given user belongs to, using their OWNER
- * Membership as the source of truth (mirrors prisma/backfill-organizations.ts).
- * Users created before the multi-tenant backfill already have one; users
- * created afterwards need a personal org+membership created on the fly here,
- * so this stays idempotent and safe to call on every request.
+ * Pure, read-only existence check: does this user already have a staff
+ * Membership at all — any role, any organization, suspended or not? Never
+ * creates anything, unlike getOrCreateOrganizationId() below. This is the
+ * check every "is this a genuinely new user" decision must use instead —
+ * see src/app/auth/callback/route.ts and
+ * src/app/(auth)/signup/complete/page.tsx — because an auto-provisioning
+ * helper must never be reused merely to probe for existence.
+ */
+export async function hasAnyStaffMembership(userId: string): Promise<boolean> {
+  const membership = await prisma.membership.findFirst({
+    where: { userId },
+    select: { id: true },
+  });
+  return membership !== null;
+}
+
+/**
+ * Resolves the organization the given user belongs to, using an existing
+ * Membership (any role — see hasAnyStaffMembership's own note above) as the
+ * source of truth (mirrors prisma/backfill-organizations.ts). Users created
+ * before the multi-tenant backfill already have one; users created
+ * afterwards need a personal org+membership created on the fly here, so this
+ * stays idempotent and safe to call on every request.
  */
 export async function getOrCreateOrganizationId(
   user: ProvisioningUser,
@@ -268,13 +355,13 @@ export async function getOrCreateOrganizationId(
    */
   preferredName?: string,
 ): Promise<string> {
-  const ownerMembership = await prisma.membership.findFirst({
-    where: { userId: user.id, role: Role.OWNER },
+  const existingMembership = await prisma.membership.findFirst({
+    where: { userId: user.id },
     select: { organizationId: true },
   });
 
-  if (ownerMembership) {
-    return ownerMembership.organizationId;
+  if (existingMembership) {
+    return existingMembership.organizationId;
   }
 
   const trimmedPreferredName = preferredName?.trim();
@@ -286,7 +373,7 @@ export async function getOrCreateOrganizationId(
     // same user's personal org; the loser just reads back the winner's row.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
       const existing = await prisma.membership.findFirst({
-        where: { userId: user.id, role: Role.OWNER },
+        where: { userId: user.id },
         select: { organizationId: true },
       });
       if (existing) {

@@ -19,6 +19,14 @@ const eslintConfig = defineConfig([
     // the app each, including its own generated Prisma client) — not part
     // of this checkout's source.
     "client-portal-crm-*/**",
+    // Supabase CLI's own scratch directory for a running local stack,
+    // regenerated fresh by every `supabase start` (confirmed: its only
+    // other sibling, supabase/.branches, holds no source; supabase/snippets
+    // is empty) — gitignored already (supabase/.gitignore's own ".temp"
+    // entry), never committed, and not developer-authored. Scoped to this
+    // one directory, not the rest of supabase/ (config.toml, migrations),
+    // which stays linted normally.
+    "supabase/.temp/**",
   ]),
 ]);
 

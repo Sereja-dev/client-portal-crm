@@ -1,13 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { vi } from "vitest";
+import { AuthSessionMissingError, AuthApiError } from "@supabase/supabase-js";
 import {
   getMockAuthUser,
   setMockAuthUser,
   consumeMockSignUpConfig,
   consumeMockSignInConfig,
   consumeMockVerifyOtpConfig,
+  consumeMockExchangeCodeConfig,
+  consumeMockOAuthSignInConfig,
+  recordMockOAuthSignInCall,
   mockCookies,
   recordMockSignOutCall,
+  consumeMockSignOutFailure,
+  consumeMockGetUserFailure,
   type MockSignOutCall,
 } from "../support/auth-mock";
 import { mockUploadAttachmentObject, mockRemoveAttachmentObject, mockCreateAttachmentSignedUrl } from "../support/storage-mock";
@@ -86,8 +92,26 @@ vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
     auth: {
       async getUser() {
+        // Sign-out-reliability correction, follow-up — see
+        // setMockGetUserFailure()'s own doc comment: this is the
+        // real response SHAPE (`{ data: { user: null }, error }`),
+        // using the real AuthSessionMissingError/AuthApiError classes,
+        // not a hand-rolled stand-in.
+        const failure = consumeMockGetUserFailure();
+        if (failure?.mode === "session_missing") {
+          return { data: { user: null }, error: new AuthSessionMissingError() };
+        }
+        if (failure?.mode === "other_error") {
+          return {
+            data: { user: null },
+            error: new AuthApiError("simulated transient auth error, no real Supabase call involved", 500, "unknown"),
+          };
+        }
         const user = getMockAuthUser();
-        return { data: { user: user ? { ...user, user_metadata: user.user_metadata ?? {} } : null } };
+        return {
+          data: { user: user ? { ...user, user_metadata: user.user_metadata ?? {} } : null },
+          error: null,
+        };
       },
       // Correction (Portal Analytics persistence foundation, verification
       // gap): a real Supabase signOut() clears the session — leaving the
@@ -102,6 +126,17 @@ vi.mock("@/lib/supabase/server", () => ({
         // assert on it directly; see recordMockSignOutCall()'s own doc
         // comment.
         recordMockSignOutCall(options);
+        // Sign-out-reliability correction — see
+        // setMockSignOutFailure()'s own doc comment for the two distinct
+        // failure shapes this simulates and why "resolve_error_no_clear"
+        // deliberately does NOT clear the mock identity.
+        const failure = consumeMockSignOutFailure();
+        if (failure?.mode === "throw") {
+          throw new Error("simulated signOut failure, no real Supabase call involved");
+        }
+        if (failure?.mode === "resolve_error_no_clear") {
+          return { error: { message: "simulated signOut failure, no real Supabase call involved" } };
+        }
         setMockAuthUser(null);
         return { error: null };
       },
@@ -171,6 +206,34 @@ vi.mock("@/lib/supabase/server", () => ({
           data: { user: config.user, session: { access_token: "mock-session-token" } },
           error: null,
         };
+      },
+      // Google OAuth — see setMockExchangeCodeConfig()'s own doc comment
+      // for what each configured "kind" simulates. Used by
+      // src/app/auth/callback/route.ts.
+      async exchangeCodeForSession() {
+        const config = consumeMockExchangeCodeConfig();
+        if (config.kind === "error") {
+          return { data: { user: null, session: null }, error: { message: config.message } };
+        }
+        const user = { ...config.user, user_metadata: config.user.user_metadata ?? {} };
+        // Mirrors the real SSR client persisting a session cookie that a
+        // subsequent getUser()/getOrCreateUser() call in the same request
+        // then reads back.
+        setMockAuthUser(user);
+        return {
+          data: { user, session: { access_token: "mock-session-token" } },
+          error: null,
+        };
+      },
+      // Google OAuth — see setMockOAuthSignInConfig()'s own doc comment.
+      // Used by src/lib/auth/google-sign-in-action.ts.
+      async signInWithOAuth(params: { options?: { redirectTo?: string } }) {
+        recordMockOAuthSignInCall({ redirectTo: params?.options?.redirectTo });
+        const config = consumeMockOAuthSignInConfig();
+        if (config.kind === "error") {
+          return { data: { provider: "google", url: null }, error: { message: config.message } };
+        }
+        return { data: { provider: "google", url: config.url }, error: null };
       },
     },
   }),
