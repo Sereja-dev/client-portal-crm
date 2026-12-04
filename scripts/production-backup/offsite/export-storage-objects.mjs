@@ -37,7 +37,10 @@ async function listAllObjects(supabase, bucket, prefix = "") {
     const { data, error } = await supabase.storage
       .from(bucket)
       .list(prefix, { limit: PAGE_SIZE, offset, sortBy: { column: "name", order: "asc" } });
-    if (error) throw new Error(`list(${bucket}, "${prefix}") failed: ${error.message}`);
+    // Never interpolate `prefix` into this message — it can be a nested
+    // folder path, and this error propagates up to the top-level catch,
+    // which prints to the console.
+    if (error) throw new Error(`list(${bucket}) failed: ${error.message}`);
     if (!data || data.length === 0) break;
     for (const entry of data) {
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;

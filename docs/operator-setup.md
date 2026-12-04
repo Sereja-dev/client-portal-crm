@@ -631,9 +631,20 @@ drift in the time since the backup was taken. This footprint is small
 `scripts/production-backup/offsite/`, both writing the same output
 shape (one file per object under `<output-dir>/<bucket>/<path>`, mode
 600/700, plus a `manifest.json` with per-object size and SHA-256 —
-never object contents, paths, or credentials to the console) and both
-read-only (list + download only; neither can write, delete, or change
-a bucket's visibility):
+never object contents, paths, or credentials to the console). Both
+scripts themselves only ever call read operations (list + download;
+neither calls an upload, delete, or visibility-changing operation) —
+but that is a property of the script's own code, not of either
+credential. Confirmed directly against Supabase's own documentation:
+neither `SUPABASE_SERVICE_ROLE_KEY` nor a Storage S3 access key is
+restricted to read-only by Supabase itself — both can read, write, and
+delete across every bucket (public and private) and bypass Storage RLS
+entirely. The S3 key's only narrower property is *scope*, not
+*privilege*: it cannot reach anything outside Storage (no database
+access), while the service-role key can. Treat whichever credential is
+in use with that in mind — e.g. generate it only when needed and
+revoke it once the export is verified, rather than keeping it live
+indefinitely.
 
 - `export-storage-objects.mjs` — uses the Storage API via
   `@supabase/supabase-js`, needs `SUPABASE_URL` +
@@ -647,8 +658,9 @@ a bucket's visibility):
   `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`,
   `STORAGE_S3_REGION` — a dedicated key pair generated directly in
   Supabase's own dashboard (Project Settings → Storage → S3
-  Connection), scoped to Storage alone and never passing through
-  Vercel's Sensitive-variable gate at all.
+  Connection), narrower in scope than the service-role key (Storage
+  only) but not in privilege within that scope, and never passing
+  through Vercel's Sensitive-variable gate at all.
 
 Both were run end to end against an isolated local Supabase stack with
 synthetic fixtures (multiple buckets, a nested path, an empty bucket,
