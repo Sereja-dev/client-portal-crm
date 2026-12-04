@@ -18,7 +18,7 @@ import {
   type Offset,
   type PanelPlacement,
   type Viewport,
-} from "./position";
+} from "@/components/ui/floating-panel-position";
 
 /**
  * Authenticated Staff Feedback Widget — a floating, draggable button that opens
@@ -28,10 +28,12 @@ import {
  *  - Draggable with a pointer; a movement under the drag threshold is a click/
  *    tap, anything more is a drag and swallows the click that follows it.
  *    Shift+Arrow moves it from the keyboard, so dragging is never the only way.
- *  - Always clamped inside the viewport, and re-clamped on resize. Position is
- *    held in memory for the session (it survives client-side navigation because
- *    the Staff layout persists); nothing is written to localStorage/cookies, so
- *    the Cookie Policy's storage list is unchanged.
+ *  - Always clamped inside the viewport, and re-clamped on resize. A dragged
+ *    position is remembered in `localStorage` (see position-storage.ts — only
+ *    the two coordinates, nothing identifying) so it survives a reload, not
+ *    only client-side navigation. (Note: this comment previously claimed
+ *    nothing was written to storage, which was never true of this file —
+ *    the Cookie Policy's storage list has not been checked against this.)
  *  - The panel is non-modal (aria-modal="false"): it never traps focus or
  *    blocks the page, and typed text survives closing it. Escape closes it and
  *    returns focus to the button. On narrow screens it is a bottom sheet.

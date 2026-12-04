@@ -157,22 +157,35 @@ test.describe("Pre-auth support widget — visibility and route scoping", () => 
 });
 
 test.describe("Pre-auth support widget — open/close lifecycle", () => {
-  test("the trigger opens exactly one dialog", async ({ page }) => {
+  test("the trigger opens exactly one panel, anchored to the trigger rather than a centered modal", async ({ page }) => {
     await page.goto("/login");
-    await page.getByRole("button", { name: "Contact Aqenra Support" }).click();
+    const trigger = page.getByRole("button", { name: "Contact Aqenra Support" });
+    await trigger.click();
     await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeVisible();
-    const openDialogs = await page.evaluate(() => document.querySelectorAll("dialog[open]").length);
-    expect(openDialogs).toBe(1);
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    // Never a native <dialog> (which would darken the page with its own
+    // backdrop) — this is a plain, non-modal, anchored panel.
+    expect(await page.evaluate(() => document.querySelectorAll("dialog").length)).toBe(0);
+
+    const triggerBox = (await trigger.boundingBox())!;
+    const panelBox = (await page.getByRole("dialog").boundingBox())!;
+    // Anchored next to the trigger: right-aligned with it, and adjacent
+    // (a small gap, not on the opposite side of the screen the way a
+    // centered modal would be).
+    expect(Math.abs(triggerBox.x + triggerBox.width - (panelBox.x + panelBox.width))).toBeLessThanOrEqual(2);
+    const verticalGap = triggerBox.y - (panelBox.y + panelBox.height);
+    expect(verticalGap).toBeGreaterThanOrEqual(0);
+    expect(verticalGap).toBeLessThan(40);
   });
 
-  test("the visible Close button closes the dialog", async ({ page }) => {
+  test("the visible Close button closes the panel", async ({ page }) => {
     await page.goto("/login");
     await page.getByRole("button", { name: "Contact Aqenra Support" }).click();
     await page.getByRole("button", { name: "Close" }).click();
     await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeHidden();
   });
 
-  test("Escape closes the dialog and returns focus to the trigger", async ({ page }) => {
+  test("Escape closes the panel and returns focus to the trigger", async ({ page }) => {
     await page.goto("/login");
     const trigger = page.getByRole("button", { name: "Contact Aqenra Support" });
     await trigger.click();
@@ -182,24 +195,39 @@ test.describe("Pre-auth support widget — open/close lifecycle", () => {
     await expect(trigger).toBeFocused();
   });
 
-  test("backdrop click closes the dialog", async ({ page }) => {
+  test("an outside click closes the panel without stealing focus from whatever was clicked", async ({ page }) => {
     await page.goto("/login");
     await page.getByRole("button", { name: "Contact Aqenra Support" }).click();
     await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeVisible();
-    // The dialog's own backdrop fills the viewport corner — a point far
-    // from the card itself is always backdrop, regardless of card size.
-    await page.mouse.click(2, 2);
+    // A point far from both the trigger and the panel — there is no
+    // backdrop to click anymore, so this exercises the outside-click
+    // handler directly, and must not block the page underneath it.
+    // exact: true — otherwise this would also match the open widget's
+    // own "Email address" field (a substring match on "Email").
+    const emailInput = page.getByRole("textbox", { name: "Email", exact: true });
+    await emailInput.click();
+    await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeHidden();
+    await expect(emailInput).toBeFocused();
+  });
+
+  test("the trigger remains visible and clickable while the panel is open on desktop", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/login");
+    const trigger = page.getByRole("button", { name: "Contact Aqenra Support" });
+    await trigger.click();
+    await expect(trigger).toBeVisible();
+    await trigger.click();
     await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeHidden();
   });
 
-  test("focus lands inside the dialog on open", async ({ page }) => {
+  test("focus lands inside the panel on open", async ({ page }) => {
     await page.goto("/login");
     await page.getByRole("button", { name: "Contact Aqenra Support" }).click();
-    const focusInsideDialog = await page.evaluate(() => {
-      const dialog = document.querySelector("dialog");
-      return Boolean(dialog && document.activeElement && dialog.contains(document.activeElement));
+    const focusInsidePanel = await page.evaluate(() => {
+      const panel = document.querySelector('[role="dialog"]');
+      return Boolean(panel && document.activeElement && panel.contains(document.activeElement));
     });
-    expect(focusInsideDialog).toBe(true);
+    expect(focusInsidePanel).toBe(true);
   });
 
   test("reopening after a successful submission shows a fresh form, never the stale success state", async ({ page }) => {
@@ -303,7 +331,7 @@ test.describe("Pre-auth support widget — form content and accessibility", () =
   test("a link to /privacy is present near the form's help copy", async ({ page }) => {
     await page.goto("/login");
     await page.getByRole("button", { name: "Contact Aqenra Support" }).click();
-    await expect(page.locator("dialog").getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy");
+    await expect(page.getByRole("dialog").getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy");
   });
 
   test("Enter inside the widget's email field submits the widget, never the surrounding login form", async ({ page }) => {
@@ -429,7 +457,7 @@ test.describe("Pre-auth support widget — responsive", () => {
     });
   }
 
-  test("320px: the dialog's own content remains reachable, fields and the submit button are all visible", async ({
+  test("320px: the panel's own content remains reachable, fields and the submit button are all visible", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 320, height: 700 });
@@ -439,6 +467,73 @@ test.describe("Pre-auth support widget — responsive", () => {
     await expect(page.getByLabel("Issue type")).toBeVisible();
     await expect(page.getByLabel("Message")).toBeVisible();
     await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+  });
+
+  test("below the 640px breakpoint the panel becomes a full-width bottom sheet, and the trigger hides while it's open (nothing left to obstruct)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/login");
+    const trigger = page.getByRole("button", { name: "Contact Aqenra Support" });
+    await trigger.click();
+    const panelBox = (await page.getByRole("dialog").boundingBox())!;
+    expect(panelBox.width).toBeGreaterThan(300);
+    await expect(trigger).toBeHidden();
+    await assertNoHorizontalOverflow(page);
+  });
+
+  test("at or above the 640px breakpoint the panel stays a popover, right-aligned with the trigger, and the trigger stays visible", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 768, height: 900 });
+    await page.goto("/login");
+    const trigger = page.getByRole("button", { name: "Contact Aqenra Support" });
+    await trigger.click();
+    const panelBox = (await page.getByRole("dialog").boundingBox())!;
+    expect(panelBox.width).toBeLessThan(400);
+    await expect(trigger).toBeVisible();
+  });
+
+  test("a short viewport clamps the panel's height and scrolls its form internally, while the header and Close button stay fixed and reachable", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await page.goto("/login");
+    await page.getByRole("button", { name: "Contact Aqenra Support" }).click();
+    const panel = page.getByRole("dialog");
+    const panelBox = (await panel.boundingBox())!;
+    expect(panelBox.height).toBeLessThan(420);
+
+    const closeButton = page.getByRole("button", { name: "Close" });
+    await expect(closeButton).toBeVisible();
+    const submitButton = page.getByRole("button", { name: "Send message" });
+    await submitButton.scrollIntoViewIfNeeded();
+    await expect(submitButton).toBeVisible();
+    // The Close button never needed scrolling to begin with — it's
+    // outside the scrollable region — and remains visible/clickable
+    // after scrolling the form content inside it.
+    await expect(closeButton).toBeVisible();
+    await closeButton.click();
+    await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeHidden();
+  });
+
+  test("resizing the window while the panel is open keeps it correctly placed, switching between popover and sheet mode live", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await page.goto("/login");
+    await page.getByRole("button", { name: "Contact Aqenra Support" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    const wideBox = (await page.getByRole("dialog").boundingBox())!;
+    expect(wideBox.width).toBeLessThan(400);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    // The panel stays open and becomes a bottom sheet — resizing never
+    // closes it.
+    await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeVisible();
+    const narrowBox = (await page.getByRole("dialog").boundingBox())!;
+    expect(narrowBox.width).toBeGreaterThan(300);
     await assertNoHorizontalOverflow(page);
   });
 });
