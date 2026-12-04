@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useId, useRef, useState, type ChangeEvent } from "react";
+import { useActionState, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent } from "react";
 import Link from "next/link";
 import { submitSupportMessageAction, type SupportMessageSubmissionState } from "@/lib/support-widget/actions";
 import {
@@ -10,13 +10,14 @@ import {
   SUPPORT_MESSAGE_MIN_LENGTH,
   SUPPORT_EMAIL_MAX_LENGTH,
 } from "@/lib/support-widget/validation";
-import { DialogShell, DialogTitle, DialogDescription } from "@/components/ui/dialog-shell";
+import { DialogTitle, DialogDescription } from "@/components/ui/dialog-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/ui/select";
 import { FormLabel, describedByIds, FormErrorMessage } from "@/components/ui/form-field";
 import { SupportIcon, CloseIcon } from "@/components/ui/icons";
+import { panelPlacement, type Offset, type PanelPlacement, type Viewport } from "@/components/ui/floating-panel-position";
 
 const INITIAL_STATE: SupportMessageSubmissionState = { error: null };
 
@@ -185,9 +186,24 @@ function SupportWidgetForm({ onClose }: { onClose: () => void }) {
   );
 }
 
+// h-14 w-14 below is this trigger's real rendered size (56px) — passed
+// explicitly to panelPlacement/readOffset-based math below, since that
+// module's own default (48px) is the *other* caller's (FeedbackWidget)
+// button size, not this one.
+const TRIGGER_SIZE = 56;
+
+function readViewport(): Viewport {
+  return { width: window.innerWidth, height: window.innerHeight };
+}
+
+function readOffset(element: HTMLElement): Offset {
+  const rect = element.getBoundingClientRect();
+  return { right: window.innerWidth - rect.right, bottom: window.innerHeight - rect.bottom };
+}
+
 /**
- * Pre-Auth Support Widget V1, Slice C. Self-contained: owns the
- * floating trigger and the native `<dialog>` together, so mounting one
+ * Pre-Auth Support Widget V1, Slice C, revised. Self-contained: owns the
+ * floating trigger and its anchored panel together, so mounting one
  * `<SupportWidget />` is the entire integration surface — see
  * auth-shell.tsx's own `showSupportWidget` prop, its only caller.
  *
@@ -195,29 +211,140 @@ function SupportWidgetForm({ onClose }: { onClose: () => void }) {
  * offline indicator, no unread badge, no message history, no
  * real-time connection of any kind — a single form, one submission,
  * one confirmation.
+ *
+ * The panel opens anchored next to the trigger (never a centered,
+ * page-darkening modal), using the exact same pure placement logic the
+ * authenticated Staff Feedback Widget already uses and already proved —
+ * see @/components/ui/floating-panel-position's own doc comment. This
+ * trigger isn't draggable, so only `panelPlacement` (and `clampOffset`,
+ * transitively) are needed here, not the drag/keyboard-move exports
+ * that module also has for that other, draggable caller.
+ *
+ * Deliberately NOT the native `<dialog>`/DialogShell this widget used
+ * before: a non-modal anchored panel must never trap focus or darken
+ * the page, both of which `showModal()` does unconditionally. Escape
+ * and focus-return-to-trigger (which the browser previously provided
+ * for free) are reimplemented explicitly below, the same way
+ * FeedbackWidget already reimplements them for its own non-modal panel.
  */
 export function SupportWidget() {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  // Incremented each time the dialog opens, and passed as SupportWidgetForm's
+  const [open, setOpen] = useState(false);
+  const [hasOpened, setHasOpened] = useState(false);
+  // Incremented each time the panel opens, and passed as SupportWidgetForm's
   // own `key` below — forces a fresh mount (and therefore a fresh
   // useActionState call, with no stale success/error/field-error from a
   // previous open) every time, since useActionState itself exposes no
-  // imperative "reset" of its own.
+  // imperative "reset" of its own. This widget deliberately does NOT
+  // preserve typed text across a close/reopen cycle (unlike
+  // FeedbackWidget) — only within one open session, across a failed
+  // submission — so a remount on every open is the intended behavior,
+  // not merely incidental.
   const [resetKey, setResetKey] = useState(0);
+  const [placement, setPlacement] = useState<PanelPlacement>({ mode: "sheet" });
+
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
   const titleId = useId();
   const descriptionId = useId();
+  const panelId = useId();
 
-  const handleClose = () => dialogRef.current?.close();
+  const close = useCallback(() => setOpen(false), []);
+
+  const recomputePlacement = useCallback(() => {
+    if (!triggerRef.current) return;
+    setPlacement(panelPlacement(readOffset(triggerRef.current), readViewport(), TRIGGER_SIZE));
+  }, []);
+
+  // Keeps the open panel correctly placed if the window resizes or
+  // rotates while it's open. The trigger itself is fixed (never
+  // dragged), so this never needs to react to a position change the
+  // way FeedbackWidget's own identical effect does — only to the
+  // viewport itself changing.
+  useLayoutEffect(() => {
+    if (!open) return;
+    recomputePlacement();
+    window.addEventListener("resize", recomputePlacement);
+    return () => window.removeEventListener("resize", recomputePlacement);
+  }, [open, recomputePlacement]);
+
+  // On open, move focus to the panel's first focusable element in DOM
+  // order — confirmed by direct testing to be the Close button (it sits
+  // before the form, in the header), not the first form field. This
+  // matches what the native dialog's own autofocus-the-first-focusable-
+  // element behavior would equally have done before this change, given
+  // the identical header-then-form DOM order — not a regression, just
+  // made explicit now that it's no longer the browser's own decision.
+  // On close, return focus to the trigger — the same guarantee the
+  // native dialog's own `.close()` previously gave for free.
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open) {
+      panelRef.current?.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
+    } else if (wasOpen.current) {
+      triggerRef.current?.focus();
+    }
+    wasOpen.current = open;
+  }, [open]);
+
+  // Escape and outside-click both close the panel. A document-level
+  // listener (rather than per-element handlers) is deliberate: this is
+  // a non-modal panel, so focus is never trapped inside it, and a
+  // reasonable Tab sequence can land focus somewhere else on this short
+  // page entirely — Escape must still close it from there.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      close();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
+      close();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [open, close]);
+
+  const toggle = () => {
+    if (!open) {
+      setHasOpened(true);
+      setResetKey((key) => key + 1);
+    }
+    setOpen((current) => !current);
+  };
+
+  const panelStyle =
+    placement.mode === "sheet"
+      ? undefined
+      : {
+          width: placement.width,
+          right: placement.right,
+          maxHeight: placement.maxHeight,
+          ...(placement.side === "above" ? { bottom: placement.bottom } : { top: placement.top }),
+        };
+  // Sheet mode matches FeedbackWidget's own exact bottom-sheet treatment
+  // (same breakpoint, same safe-area handling) for visual consistency
+  // between the two widgets' narrow-viewport behavior.
+  const panelClasses =
+    placement.mode === "sheet" ? "inset-x-2 bottom-2 max-h-[calc(100dvh-1rem)] pb-[env(safe-area-inset-bottom)]" : "";
 
   return (
     <>
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => {
-          setResetKey((key) => key + 1);
-          dialogRef.current?.showModal();
-        }}
+        onClick={toggle}
         aria-label="Contact Aqenra Support"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={panelId}
         // `bottom-24` (not the more typical bottom-4/6) is deliberate,
         // measured against this exact page's real content: AuthShell's
         // own footer sits at the natural bottom of a min-h-screen
@@ -227,52 +354,57 @@ export function SupportWidget() {
         // smaller offset at 320/375/390x and even 1280x900. 6rem clears
         // the footer's own measured ~77px height with margin to spare,
         // at every required viewport, re-verified after this change.
-        className="focus-visible:ring-focus-ring fixed right-4 bottom-[calc(6rem+env(safe-area-inset-bottom))] z-40 flex h-14 w-14 items-center justify-center rounded-full bg-accent text-white shadow-[var(--aqenra-shadow-lg)] transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 sm:right-6"
+        //
+        // Hidden while open on narrow screens, same as FeedbackWidget's
+        // own identical choice: the panel becomes a full-width bottom
+        // sheet there, so the trigger would otherwise sit uselessly
+        // underneath it, unreachable either way — the sheet's own Close
+        // button, or Escape, close it instead.
+        className={`focus-visible:ring-focus-ring fixed right-4 bottom-[calc(6rem+env(safe-area-inset-bottom))] z-40 flex h-14 w-14 items-center justify-center rounded-full bg-accent text-white shadow-[var(--aqenra-shadow-lg)] motion-safe:transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 sm:right-6 ${open ? "max-sm:hidden" : ""}`}
       >
         <SupportIcon className="h-6 w-6" />
       </button>
 
-      {/*
-        Native <dialog> via the existing DialogShell — modal focus
-        trapping, Escape-to-close, and focus-return-to-trigger on close
-        are all provided by the browser itself (see DialogShell's own
-        doc comment and ConfirmDialog's identical reliance on the same
-        guarantees) — none of that is reimplemented here. Backdrop-click-
-        to-close mirrors ConfirmDialog's own exact pattern: DialogShell
-        itself is presentational only and owns no such behavior.
-      */}
-      <DialogShell
-        ref={dialogRef}
-        maxWidth="md"
-        aria-labelledby={titleId}
-        aria-describedby={descriptionId}
-        onClick={(event) => {
-          if (event.target === dialogRef.current) {
-            handleClose();
-          }
-        }}
-      >
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <DialogTitle id={titleId}>Aqenra Support</DialogTitle>
-            <DialogDescription id={descriptionId}>
-              Having trouble signing up or signing in? Send us a message and we&rsquo;ll reply by email.
-            </DialogDescription>
+      {hasOpened && (
+        <div
+          ref={panelRef}
+          id={panelId}
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby={titleId}
+          aria-describedby={descriptionId}
+          hidden={!open}
+          style={panelStyle}
+          className={`border-border-default bg-surface fixed z-50 flex flex-col overflow-hidden rounded-[var(--aqenra-radius-lg)] border p-6 shadow-[var(--aqenra-shadow-lg)] ${panelClasses}`}
+        >
+          {/*
+            Header (title + Close button) is shrink-0, outside the
+            scrollable region below — it must stay reachable even when
+            the form content is taller than the available space, per
+            this widget's own requirement. Only the form itself scrolls.
+          */}
+          <div className="flex shrink-0 items-start justify-between gap-4">
+            <div>
+              <DialogTitle id={titleId}>Aqenra Support</DialogTitle>
+              <DialogDescription id={descriptionId}>
+                Having trouble signing up or signing in? Send us a message and we&rsquo;ll reply by email.
+              </DialogDescription>
+            </div>
+            <button
+              type="button"
+              onClick={close}
+              aria-label="Close"
+              className="focus-visible:ring-focus-ring text-text-muted hover:text-text-primary shrink-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+            >
+              <CloseIcon className="h-5 w-5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleClose}
-            aria-label="Close"
-            className="focus-visible:ring-focus-ring text-text-muted hover:text-text-primary shrink-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
-          >
-            <CloseIcon className="h-5 w-5" />
-          </button>
-        </div>
 
-        <div className="mt-4 max-h-[60vh] overflow-y-auto">
-          <SupportWidgetForm key={resetKey} onClose={handleClose} />
+          <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
+            <SupportWidgetForm key={resetKey} onClose={close} />
+          </div>
         </div>
-      </DialogShell>
+      )}
     </>
   );
 }

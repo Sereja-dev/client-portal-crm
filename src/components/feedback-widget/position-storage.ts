@@ -1,4 +1,4 @@
-import type { Offset } from "./position";
+import type { Offset } from "@/components/ui/floating-panel-position";
 
 /**
  * Staff Feedback Widget — remembers where the user parked the floating button.

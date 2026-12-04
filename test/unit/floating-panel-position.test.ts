@@ -8,7 +8,7 @@ import {
   panelPlacement,
   WIDGET_BUTTON_SIZE,
   WIDGET_EDGE_MARGIN,
-} from "@/components/feedback-widget/position";
+} from "@/components/ui/floating-panel-position";
 
 const DESKTOP = { width: 1280, height: 800 };
 const PHONE = { width: 320, height: 568 };

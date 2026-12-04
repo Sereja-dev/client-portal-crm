@@ -1,8 +1,12 @@
 /**
- * Authenticated Staff Feedback Widget — pure geometry for the draggable
- * button and its panel. No DOM, no React: everything the drag/resize/placement
- * behaviour decides is a plain function of numbers, so it is unit-tested
- * directly and the component stays a thin event adapter.
+ * Pure geometry for a floating trigger button and the anchored panel it
+ * opens. No DOM, no React: every drag/resize/placement decision is a
+ * plain function of numbers, so it is unit-tested directly and callers
+ * stay thin event adapters. Originally written for the authenticated
+ * Staff Feedback Widget (which also uses the drag/keyboard-move/clamp
+ * exports below); the pre-auth Support Widget reuses `panelPlacement`
+ * and `clampOffset` for its own, non-draggable trigger — nothing here
+ * is specific to either caller.
  *
  * Positions are stored as the distance from the viewport's RIGHT and BOTTOM
  * edges (not left/top), so the button keeps its place relative to the
