@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { requirePlatformAdmin } from "@/lib/platform-admin/authorization";
-import { computeAccessMode, type SubscriptionStateInput } from "@/lib/billing/access-mode";
+import { computeAccessMode, isAccessOverrideActive, type SubscriptionStateInput } from "@/lib/billing/access-mode";
+import { getBillingProviderAvailability } from "@/lib/billing/provider-availability";
+import { isFreeBetaModeEnabled } from "@/lib/billing/free-beta-mode";
 import { DEFAULT_FREE_PLAN_KEY } from "@/lib/billing/plans";
 
 export type PlatformDashboardKpis = {
@@ -97,6 +99,28 @@ export function countActiveAndExpiredTrials(
 }
 
 /**
+ * Platform Admin consistency fix. countActiveAndExpiredTrials() above
+ * stays exactly what it already was — the raw, calendar-only split, so
+ * its own existing tests keep passing unchanged and still prove that
+ * boundary logic in isolation. A raw-expired trial is only ever actually
+ * "expired" (i.e. its real access is currently degraded) when neither
+ * override in resolveEffectiveAccessMode() is active for it — exactly
+ * the same TRIALING-specific reachability
+ * organizations.ts's own resolveOverriddenLifecycleBuckets already
+ * documents (`freeBetaMode || !providerConfigured`). When it is active,
+ * every raw-expired trial is effectively indistinguishable from an
+ * active one — not "still expired, just unenforced" — so it is folded
+ * into `active`, never left in `expired` display as a count of
+ * organizations that in fact have full access right now.
+ */
+export function applyEffectiveTrialCounts(
+  raw: { active: number; expired: number },
+  overridden: boolean,
+): { active: number; expired: number } {
+  return overridden ? { active: raw.active + raw.expired, expired: 0 } : raw;
+}
+
+/**
  * Sale-Ready Phase C, PR2. Every field is a deliberately unscoped,
  * cross-organization read — see src/lib/platform-admin/authorization.ts
  * for why that's the entire point of this module, and
@@ -117,6 +141,7 @@ export async function getPlatformDashboardData(now: Date): Promise<PlatformDashb
   const sevenDaysAgo = new Date(now.getTime() - SEVEN_DAYS_MS);
 
   const [
+    providerAvailability,
     organizations,
     trialingSubscriptions,
     activeSubscriptions,
@@ -130,6 +155,11 @@ export async function getPlatformDashboardData(now: Date): Promise<PlatformDashb
     registrationsLast7Days,
     newestOrganizations,
   ] = await Promise.all([
+    // Zero-IO (see provider-availability.ts's own doc comment) — resolved
+    // once here, same as listOrganizations()/getOrganizationEntitlements()
+    // already do, so this dashboard's own KPIs can never disagree with
+    // what the Organization Explorer or the app itself is enforcing.
+    getBillingProviderAvailability(),
     prisma.organization.count(),
     prisma.subscription.findMany({
       where: { status: "TRIALING" },
@@ -151,7 +181,13 @@ export async function getPlatformDashboardData(now: Date): Promise<PlatformDashb
     }),
   ]);
 
-  const { active: activeTrials, expired: expiredTrials } = countActiveAndExpiredTrials(trialingSubscriptions, now);
+  const rawTrialCounts = countActiveAndExpiredTrials(trialingSubscriptions, now);
+  const trialsOverridden = isAccessOverrideActive({
+    isTrialingStatus: true,
+    providerConfigured: providerAvailability.configured,
+    freeBetaMode: isFreeBetaModeEnabled(),
+  });
+  const { active: activeTrials, expired: expiredTrials } = applyEffectiveTrialCounts(rawTrialCounts, trialsOverridden);
 
   return {
     kpis: {

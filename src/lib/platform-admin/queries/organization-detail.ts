@@ -7,8 +7,8 @@ import { getPlan } from "@/lib/billing/plans";
 import { getOrganizationOnboardingProgress } from "@/lib/onboarding/progress";
 import { toOnboardingProgressView, type OnboardingProgressView } from "@/lib/platform-admin/onboarding-progress-view";
 import { formatActivity, type ActivityDisplayModel } from "@/lib/activity/format-activity";
-import { classifyOrganizationLifecycle, type OrganizationLifecycleStatus } from "./organizations";
-import type { SubscriptionStateInput } from "@/lib/billing/access-mode";
+import { classifyOrganizationLifecycle, resolveEffectiveLifecycleStatus, type OrganizationLifecycleStatus } from "./organizations";
+import { computeAccessMode, LEGACY_ACCESS_MODE, type SubscriptionStateInput } from "@/lib/billing/access-mode";
 import type { CustomStatusColor } from "@/generated/prisma/enums";
 
 const RECENT_ACTIVITY_TAKE = 15;
@@ -103,11 +103,20 @@ export type OrganizationDetail = {
   planDisplayName: string;
   /**
    * The one lifecycle field getOrganizationEntitlements() doesn't expose
-   * (it returns the raw SubscriptionStatus, not the 7-bucket business
+   * (it returns the raw SubscriptionStatus, not the 8-bucket business
    * classification) — computed via the exact same classifyOrganizationLifecycle()
-   * the Organization Explorer list (organizations.ts) already uses, from
-   * a single small raw Subscription read this file needs anyway for
-   * trialStartedAt (below) — never a second definition of "lifecycle."
+   * +  resolveEffectiveLifecycleStatus() the Organization Explorer list
+   * (organizations.ts) already uses, from a single small raw Subscription
+   * read this file needs anyway for trialStartedAt (below) — never a
+   * second definition of "lifecycle." This is the *effective* bucket
+   * (e.g. "FREE_BETA" rather than "EXPIRED" while an override is active),
+   * matching `entitlements.accessMode` immediately below — before the
+   * Platform Admin consistency fix, this field stayed raw while
+   * `entitlements.accessMode` was already effective, so the two could
+   * contradict each other on this exact page (lifecycle "Expired" next to
+   * access mode "Full access"). The raw calendar fact underneath is never
+   * hidden — `trialStartedAt`/`entitlements.trialEndsAt` below still read
+   * straight from the Subscription row, unaffected by either override.
    */
   lifecycleStatus: OrganizationLifecycleStatus;
   /** Not part of OrganizationEntitlements' own return shape — read from the same raw Subscription row lifecycleStatus is computed from, at no extra query cost. Null for a legacy org (no Subscription row) or one that was never on a trial. */
@@ -295,7 +304,11 @@ export async function getOrganizationDetail(organizationId: string, now: Date): 
     businessIdentity,
     entitlements,
     planDisplayName: getPlan(entitlements.planKey).displayName,
-    lifecycleStatus: classifyOrganizationLifecycle(subscriptionInput, now),
+    lifecycleStatus: resolveEffectiveLifecycleStatus(
+      classifyOrganizationLifecycle(subscriptionInput, now),
+      subscriptionInput ? computeAccessMode(subscriptionInput, now) : LEGACY_ACCESS_MODE,
+      entitlements.accessMode,
+    ),
     trialStartedAt: rawSubscription?.trialStartedAt ?? null,
     owner: ownerMembership
       ? { id: ownerMembership.user.id, name: ownerMembership.user.name, email: ownerMembership.user.email }

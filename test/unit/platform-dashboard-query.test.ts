@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { countActiveAndExpiredTrials, startOfUtcDay } from "@/lib/platform-admin/queries/platform-dashboard";
+import { describe, expect, it, vi } from "vitest";
+
+// Platform Admin consistency fix: platform-dashboard.ts now transitively
+// imports "server-only" (via ./provider-availability and
+// ./free-beta-mode) — see billing-entitlements.test.ts's own identical
+// header comment for why this needs neutralizing here rather than
+// disabling the guard globally.
+vi.mock("server-only", () => ({}));
+
+import { countActiveAndExpiredTrials, applyEffectiveTrialCounts, startOfUtcDay } from "@/lib/platform-admin/queries/platform-dashboard";
 import type { SubscriptionStateInput } from "@/lib/billing/access-mode";
 
 function trialing(trialEndsAt: Date): SubscriptionStateInput {
@@ -58,5 +66,20 @@ describe("startOfUtcDay", () => {
   it("a time one millisecond before UTC midnight belongs to the previous day", () => {
     const now = new Date("2026-06-14T23:59:59.999Z");
     expect(startOfUtcDay(now).toISOString()).toBe("2026-06-14T00:00:00.000Z");
+  });
+});
+
+describe("applyEffectiveTrialCounts", () => {
+  it("passes raw counts through unchanged when no override is active", () => {
+    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, false)).toEqual({ active: 3, expired: 2 });
+  });
+
+  it("folds every expired trial into active, and zeroes expired, when overridden", () => {
+    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, true)).toEqual({ active: 5, expired: 0 });
+  });
+
+  it("zero expired trials stays zero either way", () => {
+    expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, true)).toEqual({ active: 4, expired: 0 });
+    expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, false)).toEqual({ active: 4, expired: 0 });
   });
 });

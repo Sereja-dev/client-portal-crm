@@ -5,6 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // website-traffic.test.ts. Everything here is the module's own logic, with a
 // fully mocked fetch — the live Vercel API is never called.
 vi.mock("@/lib/platform-admin/authorization", () => ({ requirePlatformAdmin: vi.fn(async () => ({ email: "admin@example.com" })) }));
+// Platform Admin consistency fix: website-traffic.ts imports
+// startOfUtcDay from platform-dashboard.ts, which now transitively
+// imports "server-only" (via ./provider-availability and
+// ./free-beta-mode) — see billing-entitlements.test.ts's own identical
+// header comment.
+vi.mock("server-only", () => ({}));
 
 const {
   buildTrafficSeries,
