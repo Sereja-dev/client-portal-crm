@@ -492,12 +492,22 @@ account's existing workspace.
 - `GET /auth/callback` with no code redirects to `/login` with the
   intended generic error toast — the deployed error-handling path works,
   not only the happy path.
-- Google's own scope-based OAuth verification review does not apply
-  here: `signInWithGoogle()` (`src/lib/auth/google-sign-in-action.ts`)
-  passes no `scopes` option to `signInWithOAuth()` at all — confirmed
-  directly in the code — so only Google's default minimal scopes
-  (effectively `openid`/`email`/`profile`) are ever requested, the
-  category Google's formal verification process does not cover.
+- The OAuth client's **publishing status** (a distinct Google Cloud
+  field from branding verification below — this one controls *who can
+  attempt sign-in at all*) is **In production**, confirmed in Google
+  Cloud Console's own Audience page — not merely configured in this
+  repo's own flag.
+- **Scope verification:** Google Cloud Console itself reported, for the
+  scopes this OAuth client is currently configured with, that
+  verification is not required — an operator observation in Google's
+  own UI, not an inference. Independently, the code confirms why that's
+  consistent: `signInWithGoogle()`
+  (`src/lib/auth/google-sign-in-action.ts`) passes no `scopes` option to
+  `signInWithOAuth()` at all, so only Google's default minimal scopes
+  (effectively `openid`/`email`/`profile`) are ever requested — the
+  category Google's formal verification process doesn't cover. Neither
+  of these is a statement about branding verification, which is tracked
+  separately below.
 
 **Still open, stated precisely so it is never overclaimed:**
 - **Brand verification is mid-flight, not done.** Domain ownership for
