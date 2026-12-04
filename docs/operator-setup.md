@@ -475,6 +475,137 @@ exactly one command — `npm run prisma:prod:status` — and nothing else.
   ship the dependent code as a separate, later deploy — never rely on
   code and its own migration landing in the same moment.
 
+### Production backup and restore
+
+**What exists today.** `scripts/production-backup/backup-production-db.sh`
+takes a manual, on-demand backup of the Production Postgres database. It
+reuses `scripts/prisma-production.mjs`'s own `.env.production.db.local`
+target-verification guard (never falls back to any other env source,
+refuses to run against an unverified target) and `supabase db dump`
+(never a bare `pg_dump`). A successful run produces exactly three files
+under `~/secure-backups/aqenra-production/<UTC-timestamp>/` (mode 600,
+directory mode 700, never widened afterward):
+
+| File | Contents |
+|---|---|
+| `public-schema.sql` | DDL only for the `public` schema (every application table) — `auth`/`storage` schema DDL is excluded by `supabase db dump`'s own default, since Supabase manages that structure itself. |
+| `all-data.sql` | Data only, `--data-only`, covering every schema the connecting role can read — confirmed to include `public`, `auth`, and `storage` row data (real user accounts, sessions, and Storage object *metadata* — never Storage file *bytes*, see below). Actual coverage depends on the connecting role's privileges each time; verify in the resulting file's own table list, never assume. |
+| `roles.sql` | Cluster-level role/grant definitions, `--role-only`. |
+
+**What this does NOT cover: Storage file contents.** `storage.objects`
+rows (filenames, sizes, mimetypes, bucket) are captured by the data
+dump above — the actual uploaded file *bytes* are not, and never will
+be by this mechanism: Supabase Storage keeps file contents in a
+separate object store, reachable only through the Storage API (not
+Postgres), which requires `SUPABASE_SERVICE_ROLE_KEY` — not present in
+any local env file today. A skeleton for this (`backupBucket()`,
+walking both buckets via the Storage API and downloading each object)
+exists only as a documented plan — it has never been run, and running
+it for real needs that credential and a separate, explicit
+authorization, the same as any other Production access in this file.
+
+**Single point of failure, stated plainly.** The backup files above
+exist on exactly one local machine's disk, nowhere else. If that
+machine were lost before another backup (or an off-machine copy) were
+made, there would be no recoverable backup at all. Taking a fresh
+backup regularly, and copying at least one instance somewhere other
+than this one machine, remains an open, unautomated operational task.
+
+**Restoring it — the one, validated procedure.** The target must
+already be a Supabase-provisioned environment with an empty `public`
+schema — `auth`/`storage` schema structure has to already exist, which
+only a real Supabase project or a local `npx supabase start` stack
+provides; a vanilla Postgres instance cannot receive this backup
+without first provisioning those schemas some other way. In order:
+
+1. `psql <target> -f roles.sql`
+2. `psql <target> -f public-schema.sql`
+3. `psql <target> -f all-data.sql`
+
+Two known, narrow compatibility gaps were found during the rehearsal
+described below, each with its own fail-closed remediation script under
+`scripts/production-backup/restore-helpers/` — never applied to the
+original backup file, always written to a separate output:
+
+- `strip-pg-attver.mjs` — some `pg_dump` versions emit a
+  `pg_attver=NUMBER` column reloption the restoring Postgres doesn't
+  recognize; this removes only that one exact statement shape, and
+  refuses (writes nothing) if it finds a `pg_attver` line that doesn't
+  match it.
+- `strip-realtime-param-grant.mjs` — `GRANT SET ON PARAMETER
+  "log_min_messages" TO "supabase_realtime_admin"` is a Supabase
+  platform-internal grant the restoring role typically lacks privilege
+  to replay; this removes only that one exact statement, with the same
+  fail-closed guarantee.
+- `compare-grants.mjs` — a post-restore check: compares the schema
+  dump's own explicit `GRANT ... ON TABLE` statements against what the
+  restored target actually has, per table/role, and reports any
+  discrepancy in either direction. Its own header comment explains one
+  expected, non-concerning "discrepancy" it will always report
+  (`anon`/`authenticated` privileges granted via `ALTER DEFAULT
+  PRIVILEGES` rather than an explicit `GRANT`).
+
+If the backup predates a migration that has since shipped (check by
+comparing the latest row in the restored `_prisma_migrations` table
+against `prisma/migrations/`'s own latest folder), finish with
+`npx prisma migrate deploy` against the restored target to reach the
+current schema — this is the normal, already-existing migration
+tooling, nothing restore-specific.
+
+**What was actually verified (2026-12-04), and what that does and does
+not establish.** The one backup that exists
+(`20261203T155600Z`) was rehearsed end to end into a fully isolated,
+throwaway local Supabase project — its own `project_id`, its own
+Docker containers, its own ports, entirely distinct from this repo's
+own local dev stack, confirmed empty before anything was written to it
+and completely torn down afterward (`supabase stop --no-backup`,
+confirmed zero containers/volumes left behind). Confirmed:
+
+- The schema restored without error on the first attempt (this
+  particular backup needed neither remediation script, confirmed by
+  running them anyway and seeing zero matches) — 64 tables, exactly one
+  short of the current schema's 64 models plus `_prisma_migrations`
+  (the backup predates `add_google_signup_marker`, which is additive
+  and purely schema — expected, not a defect).
+- The data restored without error — row counts for `Organization` (40)
+  and `User` (39) matched exactly what a separate, independent live
+  Production read already established; a referential-integrity check
+  (every `Membership` resolving to a real `User` and `Organization`)
+  found zero orphans.
+- The real, generated Prisma Client (not just raw SQL) successfully
+  read the restored database.
+- `npx prisma migrate status` correctly reported exactly the one
+  expected pending migration; `npx prisma migrate deploy` applied it
+  without error, reaching "Database schema is up to date!" with all 65
+  tables present (the new `GoogleSignupMarker` table included, empty —
+  no rows for it exist in this backup, since it predates the feature;
+  restoring from this specific backup instance would require any user
+  who completed the Google-signup-completion flow after 2026-12-03 to
+  redo that one step).
+
+**What this does not establish.** Only this one backup instance was
+tested — a future backup could still hit a compatibility issue this
+rehearsal never saw (e.g. a `pg_dump`/Postgres version drift between
+Production's actual Supabase version and whatever the local Supabase
+CLI bundles at the time). This was a rehearsal into a local
+`supabase start` stack, not into a freshly created, real hosted
+Supabase project — the two are not guaranteed identical in every
+respect. Restoring over an existing, non-empty database (the real
+disaster-recovery scenario, as opposed to restoring into something
+empty) was never attempted. And Storage file *bytes* recovery was not
+tested at all, for the credential reason stated above — only the
+metadata rows were confirmed to restore correctly.
+
+**Storage inventory (confirmed 2026-12-04, read-only, metadata only).**
+Two buckets exist — `attachments` (private) and `logos` (public) — 11
+objects total, combined metadata-reported size about 363 KB, entirely
+PDF/PNG/JPEG. This was cross-checked directly against a live, read-only
+Production query and found identical to the backup's own copy — no
+drift in the time since the backup was taken. This footprint is small
+enough that a real file-content export, once `SUPABASE_SERVICE_ROLE_KEY`
+is available and its use separately authorized, would be a quick job,
+not a large undertaking.
+
 ### Google sign-in — Production rollout status
 
 **Live as of 2026-12-03.** PR #241 merged, the additive `GoogleSignupMarker`
@@ -539,11 +670,10 @@ account's existing workspace.
   project owner and is never shown to end users.
 
 **What this section does not cover:** the Production database backup
-taken ahead of this migration (`docs/operator-setup.md`'s own
-"Target verification" section above covers the guard that verified its
-target) has not had a complete Supabase-compatible restore rehearsal
-performed against it, and does not include uploaded Storage file
-contents — both remain open, tracked separately from this feature's own
+taken ahead of this migration — see this file's own "Production backup
+and restore" section above for its exact contents, the restore
+rehearsal since performed against it, and the Storage file contents it
+still does not include. Tracked separately from this feature's own
 rollout.
 
 ### Live payments
