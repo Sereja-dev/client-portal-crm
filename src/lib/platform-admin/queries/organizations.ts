@@ -30,6 +30,7 @@ export const ORGANIZATION_LIFECYCLE_STATUSES = [
   "LEGACY",
   "ARCHIVED",
   "FREE_BETA",
+  "UNENFORCED",
 ] as const;
 
 export type OrganizationLifecycleStatus = (typeof ORGANIZATION_LIFECYCLE_STATUSES)[number];
@@ -95,8 +96,26 @@ export function classifyOrganizationLifecycle(
 }
 
 /**
- * Platform Admin consistency fix. classifyOrganizationLifecycle() above
- * stays exactly what its own doc comment says it is — the raw,
+ * The raw buckets whose entire meaning is "what does an active trial or
+ * billing enforcement currently say about this organization" — as
+ * opposed to PAID (independently true regardless of whether a trial is
+ * even being offered right now — a real ACTIVE/in-grace/in-period
+ * subscription is still a real fact), LEGACY (a structural fact about
+ * when the organization was created, not about trial/enforcement
+ * state), or ARCHIVED (never produced). Used below to decide which raw
+ * buckets Free Beta Mode's own product-level meaning — "there is no
+ * trial being offered right now, period" — actually reaches.
+ */
+const SUBSCRIPTION_ENFORCEMENT_STATUSES = new Set<OrganizationLifecycleStatus>([
+  "TRIAL",
+  "EXPIRED",
+  "SUSPENDED",
+  "CANCELED",
+]);
+
+/**
+ * Platform Admin consistency fix, corrected: classifyOrganizationLifecycle()
+ * above stays exactly what its own doc comment says it is — the raw,
  * calendar-only business classification, completely unaware of
  * resolveEffectiveAccessMode()'s overrides, so its own existing tests and
  * every other caller that genuinely wants raw historical truth (e.g. a
@@ -105,23 +124,43 @@ export function classifyOrganizationLifecycle(
  * This is the one, single place that decides whether that raw bucket is
  * still the right thing to *display* as "this organization's current
  * state" — the Organization Explorer list, its detail page, and nothing
- * else. Driven entirely by comparing raw vs. effective AccessMode, not by
- * re-deriving which SubscriptionStatus values each override can reach —
- * that reachability knowledge already lives in exactly one place
- * (resolveEffectiveAccessMode itself), so this function can never drift
- * out of sync with it: `rawAccessMode` is FULL_ACCESS for every bucket
- * except EXPIRED/SUSPENDED/CANCELED (TRIAL/PAID/LEGACY/ARCHIVED are all
- * FULL_ACCESS by construction), so only those three buckets are ever
- * capable of being relabeled, and only when an override actually changed
- * the outcome.
+ * else. Two independent corrections, matching the two independent
+ * overrides resolveEffectiveAccessMode() itself has:
+ *
+ * 1. Free Beta Mode's own product-level meaning is "there is no trial
+ *    being offered right now, period" — not merely "this one
+ *    organization's access happens to be unaffected." An org whose
+ *    Subscription is still genuinely TRIALING and calendar-unexpired
+ *    already had FULL_ACCESS before Free Beta Mode ever existed, so
+ *    comparing raw vs. effective AccessMode alone would never catch it —
+ *    yet showing "Trial" is exactly as misleading as showing "Expired"
+ *    once the product itself has stopped offering trials. So this check
+ *    is unconditional on AccessMode: *every* SUBSCRIPTION_ENFORCEMENT_
+ *    STATUSES bucket becomes FREE_BETA whenever `freeBetaMode` is on,
+ *    whether or not that particular organization's own AccessMode
+ *    happened to change.
+ * 2. The narrower provider-unconfigured override (free beta mode is OFF)
+ *    is NOT "free beta mode" — it is a configuration gap that happens to
+ *    rescue one specific case (a calendar-expired trial, with no real
+ *    billing provider connected to ever let them upgrade) from becoming
+ *    a dead-end paywall. Labeling that FREE_BETA would claim a product
+ *    mode that isn't actually active. It gets its own, narrower,
+ *    accurately-named UNENFORCED bucket instead — detected exactly the
+ *    way the original version of this function detected FREE_BETA: raw
+ *    vs. effective AccessMode actually differing (the only way that can
+ *    happen once free beta mode is ruled out by check 1).
  */
 export function resolveEffectiveLifecycleStatus(
   rawStatus: OrganizationLifecycleStatus,
   rawAccessMode: AccessMode,
   effectiveAccessMode: AccessMode,
+  freeBetaMode: boolean,
 ): OrganizationLifecycleStatus {
-  if (rawAccessMode !== "FULL_ACCESS" && effectiveAccessMode === "FULL_ACCESS") {
+  if (freeBetaMode && SUBSCRIPTION_ENFORCEMENT_STATUSES.has(rawStatus)) {
     return "FREE_BETA";
+  }
+  if (rawAccessMode !== effectiveAccessMode) {
+    return "UNENFORCED";
   }
   return rawStatus;
 }
@@ -148,22 +187,33 @@ export function parseOrganizationListParams(searchParams: RawSearchParams): Orga
 }
 
 /**
- * Which raw lifecycle buckets resolveEffectiveAccessMode() can currently
- * turn into FULL_ACCESS, given the two request-scoped facts it takes —
- * the WHERE-clause equivalent of resolveEffectiveLifecycleStatus's own
- * per-row logic above, needed because Prisma can't run that function
- * per-row inside a query. Built on isAccessOverrideActive()
+ * Which raw lifecycle buckets are currently being overridden, given the
+ * two request-scoped facts — the WHERE-clause equivalent of
+ * resolveEffectiveLifecycleStatus's own per-row logic above, needed
+ * because Prisma can't run that function per-row inside a query.
+ *
+ * `trial` is `freeBetaMode` alone (unconditional, matching
+ * resolveEffectiveLifecycleStatus's own first check — TRIAL already has
+ * FULL_ACCESS before any override, so this is never about
+ * isAccessOverrideActive's AccessMode-change question at all; it's
+ * "does Free Beta Mode's own product-level meaning reach this bucket").
+ * `expired`/`suspendedOrCanceled` are built on isAccessOverrideActive()
  * (access-mode.ts) — the one shared place that knows which overrides
  * reach TRIALING vs. every other status — rather than re-deriving that
- * reachability here a second time.
+ * reachability here a second time. `narrowOverrideOnly` isolates
+ * exactly the case resolveEffectiveLifecycleStatus's own UNENFORCED
+ * branch covers: an override is active, but it is not Free Beta Mode.
  */
 function resolveOverriddenLifecycleBuckets(overrides: {
   providerConfigured: boolean;
   freeBetaMode: boolean;
-}): { expired: boolean; suspendedOrCanceled: boolean } {
+}): { trial: boolean; expired: boolean; suspendedOrCanceled: boolean; narrowOverrideOnly: boolean } {
+  const expired = isAccessOverrideActive({ isTrialingStatus: true, ...overrides });
   return {
-    expired: isAccessOverrideActive({ isTrialingStatus: true, ...overrides }),
+    trial: overrides.freeBetaMode,
+    expired,
     suspendedOrCanceled: isAccessOverrideActive({ isTrialingStatus: false, ...overrides }),
+    narrowOverrideOnly: expired && !overrides.freeBetaMode,
   };
 }
 
@@ -175,13 +225,14 @@ function resolveOverriddenLifecycleBuckets(overrides: {
  * never disagree. Entirely expressible in Prisma — no raw SQL, matching
  * every other list page's own search/filter shape in this codebase.
  *
- * Platform Admin consistency fix: EXPIRED/SUSPENDED/CANCELED become
- * always-empty — the same "tell the truth" treatment ARCHIVED already
- * has below — whenever resolveOverriddenLifecycleBuckets says that
- * bucket is currently being overridden to FULL_ACCESS; FREE_BETA (never
- * reachable at all when no override is active, same as ARCHIVED) then
- * matches exactly the rows that would otherwise have matched one of
- * those now-empty buckets. `overrides` is the exact same
+ * Platform Admin consistency fix: TRIAL/EXPIRED/SUSPENDED/CANCELED each
+ * become always-empty — the same "tell the truth" treatment ARCHIVED
+ * already has below — exactly when resolveOverriddenLifecycleBuckets
+ * says that bucket is currently overridden; FREE_BETA (reachable only
+ * while Free Beta Mode is genuinely on) and UNENFORCED (reachable only
+ * via the narrower, non-Free-Beta-Mode override) then partition exactly
+ * those now-empty rows between the two, by cause, never both populated
+ * from the same cause at once. `overrides` is the exact same
  * `{ providerConfigured, freeBetaMode }` pair resolveEffectiveAccessMode
  * takes — resolved once per request by listOrganizations(), not
  * per-bucket.
@@ -191,12 +242,18 @@ function buildLifecycleWhere(
   now: Date,
   overrides: { providerConfigured: boolean; freeBetaMode: boolean },
 ): Prisma.OrganizationWhereInput {
-  const { expired: expiredOverridden, suspendedOrCanceled: suspendedOrCanceledOverridden } =
-    resolveOverriddenLifecycleBuckets(overrides);
+  const {
+    trial: trialOverridden,
+    expired: expiredOverridden,
+    suspendedOrCanceled: suspendedOrCanceledOverridden,
+    narrowOverrideOnly,
+  } = resolveOverriddenLifecycleBuckets(overrides);
 
   switch (status) {
     case "TRIAL":
-      return { subscription: { status: "TRIALING", trialEndsAt: { gte: now } } };
+      return trialOverridden
+        ? { id: { in: [] } }
+        : { subscription: { status: "TRIALING", trialEndsAt: { gte: now } } };
     case "EXPIRED":
       return expiredOverridden
         ? { id: { in: [] } }
@@ -235,15 +292,33 @@ function buildLifecycleWhere(
     case "LEGACY":
       return { subscription: null };
     case "FREE_BETA": {
-      const clauses: Prisma.SubscriptionWhereInput[] = [];
-      if (expiredOverridden) clauses.push({ status: "TRIALING", trialEndsAt: { lt: now } });
-      if (suspendedOrCanceledOverridden) {
-        clauses.push({ status: "UNPAID" });
-        clauses.push({ status: "PAST_DUE", OR: [{ gracePeriodEndsAt: null }, { gracePeriodEndsAt: { lt: now } }] });
-        clauses.push({ status: "CANCELED", OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { lt: now } }] });
-      }
-      return clauses.length > 0 ? { subscription: { OR: clauses } } : { id: { in: [] } };
+      // Only ever reachable while Free Beta Mode is genuinely active —
+      // the narrower provider-unconfigured-only override is UNENFORCED's
+      // job below, never this bucket's (see resolveEffectiveLifecycleStatus's
+      // own doc comment on why conflating the two would mislabel a
+      // product mode that isn't actually active).
+      if (!overrides.freeBetaMode) return { id: { in: [] } };
+      return {
+        subscription: {
+          OR: [
+            // Every TRIALING row, calendar-expired or not — Free Beta
+            // Mode's own "no trial is being offered right now" meaning
+            // reaches an unexpired trial exactly as much as an expired
+            // one (resolveEffectiveLifecycleStatus's own first check).
+            { status: "TRIALING" },
+            { status: "UNPAID" },
+            { status: "PAST_DUE", OR: [{ gracePeriodEndsAt: null }, { gracePeriodEndsAt: { lt: now } }] },
+            { status: "CANCELED", OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { lt: now } }] },
+          ],
+        },
+      };
     }
+    case "UNENFORCED":
+      // Only ever reachable via the narrower override, with Free Beta
+      // Mode genuinely off — see this bucket's own doc comment above.
+      return narrowOverrideOnly
+        ? { subscription: { status: "TRIALING", trialEndsAt: { lt: now } } }
+        : { id: { in: [] } };
     case "ARCHIVED":
       // Never matches anything today — no archived concept exists in this
       // schema (see classifyOrganizationLifecycle's own doc comment).
@@ -411,7 +486,7 @@ export async function listOrganizations(
       slug: row.slug,
       createdAt: row.createdAt,
       owner: row.memberships[0]?.user ?? null,
-      lifecycleStatus: resolveEffectiveLifecycleStatus(rawLifecycleStatus, rawAccessMode, effectiveAccessMode),
+      lifecycleStatus: resolveEffectiveLifecycleStatus(rawLifecycleStatus, rawAccessMode, effectiveAccessMode, overrides.freeBetaMode),
       accessMode: effectiveAccessMode,
       staffCount: row._count.memberships,
       clientsCount: row._count.clients,

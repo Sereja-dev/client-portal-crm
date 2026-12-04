@@ -9,6 +9,19 @@ export type PlatformDashboardKpis = {
   organizations: number;
   activeTrials: number;
   expiredTrials: number;
+  /**
+   * Platform Admin consistency fix. Organizations whose Subscription is
+   * TRIALING — expired or not — while Free Beta Mode is genuinely
+   * active (never the narrower provider-unconfigured-only override —
+   * see access-mode.ts's own resolveEffectiveAccessMode doc comment for
+   * why the two are kept distinct). Free Beta Mode's own product-level
+   * meaning is "there is no trial being offered right now, period," so
+   * `activeTrials`/`expiredTrials` both report 0 while this is nonzero
+   * — the same partition organizations.ts's own FREE_BETA lifecycle
+   * bucket already makes on the Organization Explorer list, so this
+   * dashboard's KPIs can never disagree with what that page shows.
+   */
+  freeBetaTrials: number;
   activeSubscriptions: number;
   /**
    * Aqenra Free plan — organizations currently provisioned on the FREE
@@ -99,25 +112,37 @@ export function countActiveAndExpiredTrials(
 }
 
 /**
- * Platform Admin consistency fix. countActiveAndExpiredTrials() above
- * stays exactly what it already was — the raw, calendar-only split, so
- * its own existing tests keep passing unchanged and still prove that
- * boundary logic in isolation. A raw-expired trial is only ever actually
- * "expired" (i.e. its real access is currently degraded) when neither
- * override in resolveEffectiveAccessMode() is active for it — exactly
- * the same TRIALING-specific reachability
- * organizations.ts's own resolveOverriddenLifecycleBuckets already
- * documents (`freeBetaMode || !providerConfigured`). When it is active,
- * every raw-expired trial is effectively indistinguishable from an
- * active one — not "still expired, just unenforced" — so it is folded
- * into `active`, never left in `expired` display as a count of
- * organizations that in fact have full access right now.
+ * Platform Admin consistency fix, corrected. countActiveAndExpiredTrials()
+ * above stays exactly what it already was — the raw, calendar-only
+ * split, so its own existing tests keep passing unchanged and still
+ * prove that boundary logic in isolation. This is the dashboard's own
+ * equivalent of organizations.ts's resolveEffectiveLifecycleStatus —
+ * two independent corrections, matching its two independent overrides:
+ *
+ * 1. `freeBetaMode` genuinely on: EVERY TRIALING row, expired or not,
+ *    moves into `freeBetaTrials` — unconditional on whether that
+ *    specific row's own AccessMode ever changed (an unexpired trial was
+ *    already FULL_ACCESS before Free Beta Mode existed), because the
+ *    product itself isn't offering trials right now at all. Both
+ *    `active`/`expired` report 0 in this case — never a stale nonzero
+ *    "Active trials" sitting next to a list page where no org shows as
+ *    "Trial" anymore.
+ * 2. `freeBetaMode` off but `expiredOverridden` (the narrower, non-free-
+ *    beta override): only the raw-expired subset is rescued — an
+ *    unexpired trial is genuinely unaffected, so it correctly stays in
+ *    `active` either way.
  */
 export function applyEffectiveTrialCounts(
   raw: { active: number; expired: number },
-  overridden: boolean,
-): { active: number; expired: number } {
-  return overridden ? { active: raw.active + raw.expired, expired: 0 } : raw;
+  { freeBetaMode, expiredOverridden }: { freeBetaMode: boolean; expiredOverridden: boolean },
+): { active: number; expired: number; freeBetaTrials: number } {
+  if (freeBetaMode) {
+    return { active: 0, expired: 0, freeBetaTrials: raw.active + raw.expired };
+  }
+  if (expiredOverridden) {
+    return { active: raw.active + raw.expired, expired: 0, freeBetaTrials: 0 };
+  }
+  return { active: raw.active, expired: raw.expired, freeBetaTrials: 0 };
 }
 
 /**
@@ -182,18 +207,23 @@ export async function getPlatformDashboardData(now: Date): Promise<PlatformDashb
   ]);
 
   const rawTrialCounts = countActiveAndExpiredTrials(trialingSubscriptions, now);
-  const trialsOverridden = isAccessOverrideActive({
+  const freeBetaMode = isFreeBetaModeEnabled();
+  const expiredOverridden = isAccessOverrideActive({
     isTrialingStatus: true,
     providerConfigured: providerAvailability.configured,
-    freeBetaMode: isFreeBetaModeEnabled(),
+    freeBetaMode,
   });
-  const { active: activeTrials, expired: expiredTrials } = applyEffectiveTrialCounts(rawTrialCounts, trialsOverridden);
+  const { active: activeTrials, expired: expiredTrials, freeBetaTrials } = applyEffectiveTrialCounts(rawTrialCounts, {
+    freeBetaMode,
+    expiredOverridden,
+  });
 
   return {
     kpis: {
       organizations,
       activeTrials,
       expiredTrials,
+      freeBetaTrials,
       activeSubscriptions,
       freeOrganizations,
       staffUsers,

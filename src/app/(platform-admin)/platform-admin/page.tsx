@@ -39,6 +39,7 @@ export default async function PlatformAdminDashboardPage() {
         <MetricCard label="Free organizations" value={data.kpis.freeOrganizations} href="/platform-admin/organizations" />
         <MetricCard label="Active subscriptions" value={data.kpis.activeSubscriptions} href="/platform-admin/organizations" />
         <MetricCard label="Expired trials" value={data.kpis.expiredTrials} href="/platform-admin/organizations" />
+        <MetricCard label="Free beta trials" value={data.kpis.freeBetaTrials} href="/platform-admin/organizations" />
         <MetricCard label="Staff users" value={data.kpis.staffUsers} href="/platform-admin/users" />
         <MetricCard label="Portal users" value={data.kpis.portalUsers} href="/platform-admin/users" />
         <MetricCard label="Clients" value={data.kpis.clients} href="/platform-admin/organizations" />

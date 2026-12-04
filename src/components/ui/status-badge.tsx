@@ -125,12 +125,20 @@ export const STATUS_TONES: Record<string, StatusTone> = {
   LIMITED_WRITES: "warning",
   READ_ONLY: "danger",
 
-  // Platform Admin consistency fix — OrganizationLifecycleStatus's 8th
-  // bucket (resolveEffectiveLifecycleStatus, organizations.ts). Shares
-  // FULL_ACCESS's own "success" tone deliberately: an org shown as
-  // FREE_BETA is, right now, in exactly that state — full access, not
-  // merely "not yet restricted."
+  // Platform Admin consistency fix — OrganizationLifecycleStatus's two
+  // effective-only buckets (resolveEffectiveLifecycleStatus,
+  // organizations.ts). FREE_BETA shares FULL_ACCESS's own "success"
+  // tone deliberately: an org shown as FREE_BETA is, right now, in
+  // exactly that state — full access, not merely "not yet restricted."
+  // UNENFORCED gets its own "info" tone, not "success" — it is
+  // genuinely full access too, but for a narrower, more fragile reason
+  // (no billing provider is configured yet, not a deliberate product
+  // mode) that an operator should be able to tell apart from FREE_BETA
+  // at a glance, matching this file's own "color encodes a real,
+  // distinguishable business state" precedent (e.g. SUSPENDED vs.
+  // CANCELED above).
   FREE_BETA: "success",
+  UNENFORCED: "info",
 
   // Leads / Sales Pipeline Phase 3 — LeadStage. NEW mirrors PLANNING/
   // TODO/DRAFT's own "just started" neutral tone; CONTACTED/QUALIFIED/

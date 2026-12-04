@@ -9,6 +9,7 @@ import { toOnboardingProgressView, type OnboardingProgressView } from "@/lib/pla
 import { formatActivity, type ActivityDisplayModel } from "@/lib/activity/format-activity";
 import { classifyOrganizationLifecycle, resolveEffectiveLifecycleStatus, type OrganizationLifecycleStatus } from "./organizations";
 import { computeAccessMode, LEGACY_ACCESS_MODE, type SubscriptionStateInput } from "@/lib/billing/access-mode";
+import { isFreeBetaModeEnabled } from "@/lib/billing/free-beta-mode";
 import type { CustomStatusColor } from "@/generated/prisma/enums";
 
 const RECENT_ACTIVITY_TAKE = 15;
@@ -103,7 +104,7 @@ export type OrganizationDetail = {
   planDisplayName: string;
   /**
    * The one lifecycle field getOrganizationEntitlements() doesn't expose
-   * (it returns the raw SubscriptionStatus, not the 8-bucket business
+   * (it returns the raw SubscriptionStatus, not the 9-bucket business
    * classification) — computed via the exact same classifyOrganizationLifecycle()
    * +  resolveEffectiveLifecycleStatus() the Organization Explorer list
    * (organizations.ts) already uses, from a single small raw Subscription
@@ -308,6 +309,7 @@ export async function getOrganizationDetail(organizationId: string, now: Date): 
       classifyOrganizationLifecycle(subscriptionInput, now),
       subscriptionInput ? computeAccessMode(subscriptionInput, now) : LEGACY_ACCESS_MODE,
       entitlements.accessMode,
+      isFreeBetaModeEnabled(),
     ),
     trialStartedAt: rawSubscription?.trialStartedAt ?? null,
     owner: ownerMembership

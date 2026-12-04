@@ -71,15 +71,52 @@ describe("startOfUtcDay", () => {
 
 describe("applyEffectiveTrialCounts", () => {
   it("passes raw counts through unchanged when no override is active", () => {
-    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, false)).toEqual({ active: 3, expired: 2 });
+    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: false, expiredOverridden: false })).toEqual({
+      active: 3,
+      expired: 2,
+      freeBetaTrials: 0,
+    });
   });
 
-  it("folds every expired trial into active, and zeroes expired, when overridden", () => {
-    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, true)).toEqual({ active: 5, expired: 0 });
+  it("free beta mode: moves BOTH active and expired into freeBetaTrials — unconditional, since no trial is offered at all right now", () => {
+    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: true, expiredOverridden: true })).toEqual({
+      active: 0,
+      expired: 0,
+      freeBetaTrials: 5,
+    });
   });
 
-  it("zero expired trials stays zero either way", () => {
-    expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, true)).toEqual({ active: 4, expired: 0 });
-    expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, false)).toEqual({ active: 4, expired: 0 });
+  it("free beta mode takes precedence even if expiredOverridden happens to also be true", () => {
+    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: true, expiredOverridden: false })).toEqual({
+      active: 0,
+      expired: 0,
+      freeBetaTrials: 5,
+    });
+  });
+
+  it("narrower override (free beta mode off): folds only expired into active, zeroes expired, freeBetaTrials stays 0", () => {
+    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: false, expiredOverridden: true })).toEqual({
+      active: 5,
+      expired: 0,
+      freeBetaTrials: 0,
+    });
+  });
+
+  it("zero expired trials stays zero in every case", () => {
+    expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, { freeBetaMode: true, expiredOverridden: true })).toEqual({
+      active: 0,
+      expired: 0,
+      freeBetaTrials: 4,
+    });
+    expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, { freeBetaMode: false, expiredOverridden: true })).toEqual({
+      active: 4,
+      expired: 0,
+      freeBetaTrials: 0,
+    });
+    expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, { freeBetaMode: false, expiredOverridden: false })).toEqual({
+      active: 4,
+      expired: 0,
+      freeBetaTrials: 0,
+    });
   });
 });
