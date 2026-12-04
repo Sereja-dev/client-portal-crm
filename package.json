@@ -41,6 +41,7 @@
     "server-only": "^0.0.1"
   },
   "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1184.0",
     "@electric-sql/pglite": "^0.5.4",
     "@electric-sql/pglite-socket": "^0.2.7",
     "@playwright/test": "^1.62.1",

@@ -496,20 +496,43 @@ directory mode 700, never widened afterward):
 rows (filenames, sizes, mimetypes, bucket) are captured by the data
 dump above — the actual uploaded file *bytes* are not, and never will
 be by this mechanism: Supabase Storage keeps file contents in a
-separate object store, reachable only through the Storage API (not
-Postgres), which requires `SUPABASE_SERVICE_ROLE_KEY` — not present in
-any local env file today. A skeleton for this (`backupBucket()`,
-walking both buckets via the Storage API and downloading each object)
-exists only as a documented plan — it has never been run, and running
-it for real needs that credential and a separate, explicit
-authorization, the same as any other Production access in this file.
+separate object store, reachable only through the Storage API or its
+S3-compatible endpoint (never through Postgres). `scripts/production-backup/offsite/`
+has two tested export scripts for this — see "Storage object bytes —
+export" below for what each needs and how far each has actually been
+run.
 
-**Single point of failure, stated plainly.** The backup files above
-exist on exactly one local machine's disk, nowhere else. If that
-machine were lost before another backup (or an off-machine copy) were
-made, there would be no recoverable backup at all. Taking a fresh
-backup regularly, and copying at least one instance somewhere other
-than this one machine, remains an open, unautomated operational task.
+**Off-machine copy of the database backup.** `scripts/production-backup/offsite/generate-backup-encryption-key.sh`
+(one-time) and `encrypt-backup-for-offsite.sh <backup-directory>` turn
+a plaintext backup directory into a single `age`-encrypted `.tar.age`
+file, verified via a real decrypt round-trip before the script ever
+reports success, with a `.README.txt` manifest (SHA-256 of both the
+plaintext and the ciphertext, decrypt instructions) written alongside
+it. The decryption key lives only at
+`~/secure-backups/aqenra-production-offsite-key/` (mode 600, directory
+700) — a different directory from the encrypted backup itself, and
+never uploaded anywhere.
+
+As of 2026-12-04, this has actually been done once: the
+`20261203T155600Z` backup was encrypted this way and pushed to a new,
+private, dedicated GitHub repository
+([Sereja-dev/aqenra-backups](https://github.com/Sereja-dev/aqenra-backups)),
+chosen because no other off-machine destination for this project
+already existed (checked: no cloud-storage CLI configured on this
+machine, no Vercel Blob or Marketplace storage integration on this
+team). After pushing, the copy was independently re-downloaded fresh
+and both its ciphertext SHA-256 and a full decrypt round-trip were
+confirmed to match the original exactly — this is a real, verified
+off-machine copy, not just a completed upload.
+
+**What this does not establish.** Only the database backup now has an
+off-machine copy — the encryption *key* itself still exists on only
+this one machine; losing it without a separate copy kept elsewhere
+makes every backup encrypted with it permanently unreadable. Keeping a
+second copy of the key somewhere else, separate from the encrypted
+backup, remains open. And taking a fresh backup and repeating this
+encryption/upload step is still a manual, on-demand action — there is
+no scheduled or automatic recurrence.
 
 **Restoring it — the one, validated procedure.** The target must
 already be a Supabase-provisioned environment with an empty `public`
@@ -602,9 +625,38 @@ objects total, combined metadata-reported size about 363 KB, entirely
 PDF/PNG/JPEG. This was cross-checked directly against a live, read-only
 Production query and found identical to the backup's own copy — no
 drift in the time since the backup was taken. This footprint is small
-enough that a real file-content export, once `SUPABASE_SERVICE_ROLE_KEY`
-is available and its use separately authorized, would be a quick job,
-not a large undertaking.
+— a real file-content export is a quick job, not a large undertaking.
+
+**Storage object bytes — export.** Two scripts exist under
+`scripts/production-backup/offsite/`, both writing the same output
+shape (one file per object under `<output-dir>/<bucket>/<path>`, mode
+600/700, plus a `manifest.json` with per-object size and SHA-256 —
+never object contents, paths, or credentials to the console) and both
+read-only (list + download only; neither can write, delete, or change
+a bucket's visibility):
+
+- `export-storage-objects.mjs` — uses the Storage API via
+  `@supabase/supabase-js`, needs `SUPABASE_URL` +
+  `SUPABASE_SERVICE_ROLE_KEY`. Tried first; blocked in practice because
+  `SUPABASE_SERVICE_ROLE_KEY` is marked **Sensitive** in this project's
+  Vercel environment, and Vercel deliberately returns a literal
+  `"[SENSITIVE]"` placeholder for any such variable on `vercel env
+  pull` or API read — by design, with no CLI/API workaround.
+- `export-storage-objects-s3.mjs` — uses Supabase's S3-compatible
+  endpoint via `@aws-sdk/client-s3`, needs `STORAGE_S3_ENDPOINT`,
+  `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`,
+  `STORAGE_S3_REGION` — a dedicated key pair generated directly in
+  Supabase's own dashboard (Project Settings → Storage → S3
+  Connection), scoped to Storage alone and never passing through
+  Vercel's Sensitive-variable gate at all.
+
+Both were run end to end against an isolated local Supabase stack with
+synthetic fixtures (multiple buckets, a nested path, an empty bucket,
+and a deliberately-wrong bucket name) and correctly downloaded every
+object byte-for-byte, handled the empty bucket without error, and
+refused with a clear error on the wrong bucket name rather than
+silently reporting zero objects. Neither has yet been run against real
+Production Storage — see the final report for current status.
 
 ### Google sign-in — Production rollout status
 
