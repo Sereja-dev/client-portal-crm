@@ -139,6 +139,7 @@ test("the KPI grid and Newest organizations both render real, non-negative numbe
     "Free organizations",
     "Active subscriptions",
     "Expired trials",
+    "Free beta organizations",
     "Staff users",
     "Portal users",
     "Clients",

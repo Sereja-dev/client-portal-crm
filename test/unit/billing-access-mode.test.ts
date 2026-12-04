@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { computeAccessMode, LEGACY_ACCESS_MODE, type SubscriptionStateInput } from "@/lib/billing/access-mode";
+import {
+  computeAccessMode,
+  resolveEffectiveAccessMode,
+  isAccessOverrideActive,
+  LEGACY_ACCESS_MODE,
+  type SubscriptionStateInput,
+} from "@/lib/billing/access-mode";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = new Date("2026-06-15T12:00:00.000Z");
@@ -116,5 +122,72 @@ describe("exhaustiveness", () => {
   it("throws a clear error for an unrecognized status value (defensive — should be unreachable given the TypeScript enum)", () => {
     // @ts-expect-error — deliberately passing an invalid status to exercise the runtime guard.
     expect(() => computeAccessMode(state({ status: "SOMETHING_ELSE" }), NOW)).toThrow(/Unhandled SubscriptionStatus/);
+  });
+});
+
+describe("isAccessOverrideActive", () => {
+  it("free beta mode makes every status overridden, TRIALING or not", () => {
+    expect(isAccessOverrideActive({ isTrialingStatus: true, providerConfigured: true, freeBetaMode: true })).toBe(true);
+    expect(isAccessOverrideActive({ isTrialingStatus: false, providerConfigured: true, freeBetaMode: true })).toBe(true);
+  });
+
+  it("provider unconfigured, no free beta — only TRIALING is reachable", () => {
+    expect(isAccessOverrideActive({ isTrialingStatus: true, providerConfigured: false, freeBetaMode: false })).toBe(true);
+    expect(isAccessOverrideActive({ isTrialingStatus: false, providerConfigured: false, freeBetaMode: false })).toBe(false);
+  });
+
+  it("provider configured, no free beta — nothing is overridden", () => {
+    expect(isAccessOverrideActive({ isTrialingStatus: true, providerConfigured: true, freeBetaMode: false })).toBe(false);
+    expect(isAccessOverrideActive({ isTrialingStatus: false, providerConfigured: true, freeBetaMode: false })).toBe(false);
+  });
+});
+
+describe("resolveEffectiveAccessMode", () => {
+  it("free beta mode forces FULL_ACCESS unconditionally, regardless of raw mode or status", () => {
+    expect(
+      resolveEffectiveAccessMode({ rawAccessMode: "READ_ONLY", subscriptionStatus: "UNPAID", providerConfigured: true, freeBetaMode: true }),
+    ).toBe("FULL_ACCESS");
+    expect(
+      resolveEffectiveAccessMode({ rawAccessMode: "READ_ONLY", subscriptionStatus: "CANCELED", providerConfigured: true, freeBetaMode: true }),
+    ).toBe("FULL_ACCESS");
+    expect(
+      resolveEffectiveAccessMode({ rawAccessMode: "FULL_ACCESS", subscriptionStatus: "ACTIVE", providerConfigured: true, freeBetaMode: true }),
+    ).toBe("FULL_ACCESS");
+  });
+
+  it("provider unconfigured, no free beta — rescues only a READ_ONLY TRIALING (calendar-expired) org", () => {
+    expect(
+      resolveEffectiveAccessMode({ rawAccessMode: "READ_ONLY", subscriptionStatus: "TRIALING", providerConfigured: false, freeBetaMode: false }),
+    ).toBe("FULL_ACCESS");
+  });
+
+  it("provider unconfigured never rescues UNPAID/CANCELED/PAST_DUE — narrower than free beta mode", () => {
+    expect(
+      resolveEffectiveAccessMode({ rawAccessMode: "READ_ONLY", subscriptionStatus: "UNPAID", providerConfigured: false, freeBetaMode: false }),
+    ).toBe("READ_ONLY");
+    expect(
+      resolveEffectiveAccessMode({ rawAccessMode: "READ_ONLY", subscriptionStatus: "CANCELED", providerConfigured: false, freeBetaMode: false }),
+    ).toBe("READ_ONLY");
+  });
+
+  it("provider configured, no free beta — raw mode passes through unchanged (today's pre-existing, fully-launched behavior)", () => {
+    expect(
+      resolveEffectiveAccessMode({ rawAccessMode: "READ_ONLY", subscriptionStatus: "TRIALING", providerConfigured: true, freeBetaMode: false }),
+    ).toBe("READ_ONLY");
+    expect(
+      resolveEffectiveAccessMode({ rawAccessMode: "FULL_ACCESS", subscriptionStatus: "ACTIVE", providerConfigured: true, freeBetaMode: false }),
+    ).toBe("FULL_ACCESS");
+  });
+
+  it("a legacy organization (null subscriptionStatus) is never touched by either override — its raw mode is already FULL_ACCESS", () => {
+    expect(
+      resolveEffectiveAccessMode({ rawAccessMode: "FULL_ACCESS", subscriptionStatus: null, providerConfigured: false, freeBetaMode: false }),
+    ).toBe("FULL_ACCESS");
+  });
+
+  it("never rescues an already-FULL_ACCESS raw mode into something else — overrides only ever raise, never lower, access", () => {
+    expect(
+      resolveEffectiveAccessMode({ rawAccessMode: "FULL_ACCESS", subscriptionStatus: "TRIALING", providerConfigured: true, freeBetaMode: false }),
+    ).toBe("FULL_ACCESS");
   });
 });

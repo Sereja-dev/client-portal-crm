@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { countActiveAndExpiredTrials, startOfUtcDay } from "@/lib/platform-admin/queries/platform-dashboard";
+import { describe, expect, it, vi } from "vitest";
+
+// Platform Admin consistency fix: platform-dashboard.ts now transitively
+// imports "server-only" (via ./provider-availability and
+// ./free-beta-mode) — see billing-entitlements.test.ts's own identical
+// header comment for why this needs neutralizing here rather than
+// disabling the guard globally.
+vi.mock("server-only", () => ({}));
+
+import { countActiveAndExpiredTrials, applyEffectiveTrialCounts, startOfUtcDay } from "@/lib/platform-admin/queries/platform-dashboard";
 import type { SubscriptionStateInput } from "@/lib/billing/access-mode";
 
 function trialing(trialEndsAt: Date): SubscriptionStateInput {
@@ -58,5 +66,50 @@ describe("startOfUtcDay", () => {
   it("a time one millisecond before UTC midnight belongs to the previous day", () => {
     const now = new Date("2026-06-14T23:59:59.999Z");
     expect(startOfUtcDay(now).toISOString()).toBe("2026-06-14T00:00:00.000Z");
+  });
+});
+
+describe("applyEffectiveTrialCounts", () => {
+  it("passes raw counts through unchanged when no override is active", () => {
+    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: false, expiredOverridden: false })).toEqual({
+      active: 3,
+      expired: 2,
+    });
+  });
+
+  it("free beta mode: both active and expired report 0 — unconditional, since no trial is offered at all right now (where those organizations are counted instead is a separate, direct count query, not this function's concern)", () => {
+    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: true, expiredOverridden: true })).toEqual({
+      active: 0,
+      expired: 0,
+    });
+  });
+
+  it("free beta mode takes precedence even if expiredOverridden happens to also be true", () => {
+    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: true, expiredOverridden: false })).toEqual({
+      active: 0,
+      expired: 0,
+    });
+  });
+
+  it("narrower override (free beta mode off): folds only expired into active, zeroes expired", () => {
+    expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: false, expiredOverridden: true })).toEqual({
+      active: 5,
+      expired: 0,
+    });
+  });
+
+  it("zero expired trials stays zero in every case", () => {
+    expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, { freeBetaMode: true, expiredOverridden: true })).toEqual({
+      active: 0,
+      expired: 0,
+    });
+    expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, { freeBetaMode: false, expiredOverridden: true })).toEqual({
+      active: 4,
+      expired: 0,
+    });
+    expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, { freeBetaMode: false, expiredOverridden: false })).toEqual({
+      active: 4,
+      expired: 0,
+    });
   });
 });

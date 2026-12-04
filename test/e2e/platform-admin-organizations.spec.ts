@@ -156,11 +156,11 @@ test.describe("Search", () => {
 });
 
 test.describe("Filters", () => {
-  test("the Status dropdown lists All plus all seven lifecycle buckets", async ({ context, baseURL }) => {
+  test("the Status dropdown lists All plus all nine lifecycle buckets", async ({ context, baseURL }) => {
     const page = await asAdmin(context, baseURL!);
     await page.goto(BASE_PATH);
     const select = page.getByLabel("Status");
-    for (const label of ["All", "Legacy", "Trial", "Paid", "Expired", "Suspended", "Canceled", "Archived"]) {
+    for (const label of ["All", "Legacy", "Trial", "Paid", "Free Beta", "Unenforced", "Expired", "Suspended", "Canceled", "Archived"]) {
       await expect(select.locator("option", { hasText: label })).toHaveCount(1);
     }
   });

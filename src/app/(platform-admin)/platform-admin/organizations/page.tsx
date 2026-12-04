@@ -30,11 +30,16 @@ const BASE_PATH = "/platform-admin/organizations";
 // Display order for the filter dropdown — deliberately not
 // ORGANIZATION_LIFECYCLE_STATUSES's own declaration order (which follows
 // the classification mapping table), this is purely a UI reading-order
-// choice.
+// choice. FREE_BETA/UNENFORCED sit right after LEGACY/TRIAL/PAID and
+// before the buckets they can supersede (EXPIRED/SUSPENDED/CANCELED) —
+// same "always selectable, even though it may return empty" treatment
+// ARCHIVED already has (see buildLifecycleWhere's own doc comment).
 const STATUS_FILTER_ORDER: readonly OrganizationLifecycleStatus[] = [
   "LEGACY",
   "TRIAL",
   "PAID",
+  "FREE_BETA",
+  "UNENFORCED",
   "EXPIRED",
   "SUSPENDED",
   "CANCELED",

@@ -1,6 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Platform Admin consistency fix: organizations.ts now transitively
+// imports "server-only" (via ./provider-availability and
+// ./free-beta-mode) — see billing-entitlements.test.ts's own identical
+// header comment for why this needs neutralizing here rather than
+// disabling the guard globally.
+vi.mock("server-only", () => ({}));
+
 import {
   classifyOrganizationLifecycle,
+  resolveEffectiveLifecycleStatus,
   parseOrganizationListParams,
   buildOrganizationWhere,
   buildOrganizationOrderBy,
@@ -9,6 +18,10 @@ import {
 import type { SubscriptionStateInput } from "@/lib/billing/access-mode";
 
 const NOW = new Date("2026-06-15T12:00:00.000Z");
+
+// No override active — today's pre-existing, fully-launched-product
+// behavior (a real billing provider configured, free beta mode off).
+const NO_OVERRIDE = { providerConfigured: true, freeBetaMode: false };
 
 function sub(overrides: Partial<SubscriptionStateInput> & { status: SubscriptionStateInput["status"] }): SubscriptionStateInput {
   return {
@@ -153,11 +166,11 @@ describe("parseOrganizationListParams", () => {
 
 describe("buildOrganizationWhere", () => {
   it("no q, no status -> empty where (matches every organization)", () => {
-    expect(buildOrganizationWhere({ q: "", status: undefined }, NOW)).toEqual({});
+    expect(buildOrganizationWhere({ q: "", status: undefined }, NOW, NO_OVERRIDE)).toEqual({});
   });
 
   it("q only -> OR across name/slug/owner email", () => {
-    const where = buildOrganizationWhere({ q: "acme", status: undefined }, NOW);
+    const where = buildOrganizationWhere({ q: "acme", status: undefined }, NOW, NO_OVERRIDE);
     expect(where.OR).toEqual([
       { name: { contains: "acme", mode: "insensitive" } },
       { slug: { contains: "acme", mode: "insensitive" } },
@@ -166,17 +179,17 @@ describe("buildOrganizationWhere", () => {
   });
 
   it("TRIAL -> TRIALING with trialEndsAt in the future", () => {
-    const where = buildOrganizationWhere({ q: "", status: "TRIAL" }, NOW);
+    const where = buildOrganizationWhere({ q: "", status: "TRIAL" }, NOW, NO_OVERRIDE);
     expect(where.subscription).toEqual({ status: "TRIALING", trialEndsAt: { gte: NOW } });
   });
 
   it("EXPIRED -> TRIALING with trialEndsAt in the past", () => {
-    const where = buildOrganizationWhere({ q: "", status: "EXPIRED" }, NOW);
+    const where = buildOrganizationWhere({ q: "", status: "EXPIRED" }, NOW, NO_OVERRIDE);
     expect(where.subscription).toEqual({ status: "TRIALING", trialEndsAt: { lt: NOW } });
   });
 
   it("PAID -> ACTIVE, INCOMPLETE, in-grace PAST_DUE, or in-period CANCELED", () => {
-    const where = buildOrganizationWhere({ q: "", status: "PAID" }, NOW);
+    const where = buildOrganizationWhere({ q: "", status: "PAID" }, NOW, NO_OVERRIDE);
     expect(where.subscription!.OR).toEqual([
       { status: "ACTIVE" },
       { status: "INCOMPLETE" },
@@ -186,7 +199,7 @@ describe("buildOrganizationWhere", () => {
   });
 
   it("SUSPENDED -> UNPAID, or PAST_DUE with grace lapsed/unset", () => {
-    const where = buildOrganizationWhere({ q: "", status: "SUSPENDED" }, NOW);
+    const where = buildOrganizationWhere({ q: "", status: "SUSPENDED" }, NOW, NO_OVERRIDE);
     expect(where.subscription!.OR).toEqual([
       { status: "UNPAID" },
       { status: "PAST_DUE", OR: [{ gracePeriodEndsAt: null }, { gracePeriodEndsAt: { lt: NOW } }] },
@@ -194,7 +207,7 @@ describe("buildOrganizationWhere", () => {
   });
 
   it("CANCELED -> status CANCELED with currentPeriodEnd lapsed/unset", () => {
-    const where = buildOrganizationWhere({ q: "", status: "CANCELED" }, NOW);
+    const where = buildOrganizationWhere({ q: "", status: "CANCELED" }, NOW, NO_OVERRIDE);
     expect(where.subscription).toEqual({
       status: "CANCELED",
       OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { lt: NOW } }],
@@ -202,19 +215,155 @@ describe("buildOrganizationWhere", () => {
   });
 
   it("LEGACY -> no Subscription row", () => {
-    const where = buildOrganizationWhere({ q: "", status: "LEGACY" }, NOW);
+    const where = buildOrganizationWhere({ q: "", status: "LEGACY" }, NOW, NO_OVERRIDE);
     expect(where.subscription).toBeNull();
   });
 
   it("ARCHIVED -> always-empty result set (no archiving concept exists yet)", () => {
-    const where = buildOrganizationWhere({ q: "", status: "ARCHIVED" }, NOW);
+    const where = buildOrganizationWhere({ q: "", status: "ARCHIVED" }, NOW, NO_OVERRIDE);
+    expect(where.id).toEqual({ in: [] });
+  });
+
+  it("FREE_BETA -> always-empty when free beta mode is off (nothing is ever classified into it — the narrower override is UNENFORCED's job, never this bucket's)", () => {
+    const where = buildOrganizationWhere({ q: "", status: "FREE_BETA" }, NOW, NO_OVERRIDE);
+    expect(where.id).toEqual({ in: [] });
+  });
+
+  it("UNENFORCED -> always-empty when no override is active", () => {
+    const where = buildOrganizationWhere({ q: "", status: "UNENFORCED" }, NOW, NO_OVERRIDE);
     expect(where.id).toEqual({ in: [] });
   });
 
   it("q and status combine (both conditions present)", () => {
-    const where = buildOrganizationWhere({ q: "acme", status: "TRIAL" }, NOW);
+    const where = buildOrganizationWhere({ q: "acme", status: "TRIAL" }, NOW, NO_OVERRIDE);
     expect(where.subscription).toEqual({ status: "TRIALING", trialEndsAt: { gte: NOW } });
     expect(where.OR).toBeDefined();
+  });
+
+  describe("free beta mode active (unconditional override, including unexpired TRIAL)", () => {
+    const FREE_BETA_OVERRIDE = { providerConfigured: true, freeBetaMode: true };
+
+    it("TRIAL becomes always-empty — Free Beta Mode's own meaning ('no trial is offered') reaches an unexpired trial too, not only an expired one", () => {
+      const where = buildOrganizationWhere({ q: "", status: "TRIAL" }, NOW, FREE_BETA_OVERRIDE);
+      expect(where.id).toEqual({ in: [] });
+    });
+
+    it("EXPIRED becomes always-empty", () => {
+      const where = buildOrganizationWhere({ q: "", status: "EXPIRED" }, NOW, FREE_BETA_OVERRIDE);
+      expect(where.id).toEqual({ in: [] });
+    });
+
+    it("SUSPENDED becomes always-empty", () => {
+      const where = buildOrganizationWhere({ q: "", status: "SUSPENDED" }, NOW, FREE_BETA_OVERRIDE);
+      expect(where.id).toEqual({ in: [] });
+    });
+
+    it("CANCELED becomes always-empty", () => {
+      const where = buildOrganizationWhere({ q: "", status: "CANCELED" }, NOW, FREE_BETA_OVERRIDE);
+      expect(where.id).toEqual({ in: [] });
+    });
+
+    it("UNENFORCED stays always-empty — that's the narrower, non-free-beta override's own bucket, and free beta mode (unconditional) takes precedence regardless of providerConfigured", () => {
+      const where = buildOrganizationWhere({ q: "", status: "UNENFORCED" }, NOW, FREE_BETA_OVERRIDE);
+      expect(where.id).toEqual({ in: [] });
+    });
+
+    it("FREE_BETA matches every TRIALING row (expired or not) plus what SUSPENDED/CANCELED would have matched, combined", () => {
+      const where = buildOrganizationWhere({ q: "", status: "FREE_BETA" }, NOW, FREE_BETA_OVERRIDE);
+      expect(where.subscription!.OR).toEqual([
+        { status: "TRIALING" },
+        { status: "UNPAID" },
+        { status: "PAST_DUE", OR: [{ gracePeriodEndsAt: null }, { gracePeriodEndsAt: { lt: NOW } }] },
+        { status: "CANCELED", OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { lt: NOW } }] },
+      ]);
+    });
+
+    it("PAID and LEGACY are unaffected — independently true facts, not subscription-enforcement state", () => {
+      expect(buildOrganizationWhere({ q: "", status: "LEGACY" }, NOW, FREE_BETA_OVERRIDE).subscription).toBeNull();
+    });
+  });
+
+  describe("provider unconfigured, free beta mode off (narrow override — UNENFORCED, never FREE_BETA)", () => {
+    const PROVIDER_UNCONFIGURED = { providerConfigured: false, freeBetaMode: false };
+
+    it("TRIAL (unexpired) is unaffected — the narrow override only ever rescues a calendar-expired trial", () => {
+      const where = buildOrganizationWhere({ q: "", status: "TRIAL" }, NOW, PROVIDER_UNCONFIGURED);
+      expect(where.subscription).toEqual({ status: "TRIALING", trialEndsAt: { gte: NOW } });
+    });
+
+    it("EXPIRED becomes always-empty (the narrow override reaches TRIALING-expired)", () => {
+      const where = buildOrganizationWhere({ q: "", status: "EXPIRED" }, NOW, PROVIDER_UNCONFIGURED);
+      expect(where.id).toEqual({ in: [] });
+    });
+
+    it("SUSPENDED is unaffected — the narrow override never reaches it", () => {
+      const where = buildOrganizationWhere({ q: "", status: "SUSPENDED" }, NOW, PROVIDER_UNCONFIGURED);
+      expect(where.subscription!.OR).toEqual([
+        { status: "UNPAID" },
+        { status: "PAST_DUE", OR: [{ gracePeriodEndsAt: null }, { gracePeriodEndsAt: { lt: NOW } }] },
+      ]);
+    });
+
+    it("CANCELED is unaffected — the narrow override never reaches it", () => {
+      const where = buildOrganizationWhere({ q: "", status: "CANCELED" }, NOW, PROVIDER_UNCONFIGURED);
+      expect(where.subscription).toEqual({
+        status: "CANCELED",
+        OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { lt: NOW } }],
+      });
+    });
+
+    it("FREE_BETA stays always-empty — this isn't actually free beta mode", () => {
+      const where = buildOrganizationWhere({ q: "", status: "FREE_BETA" }, NOW, PROVIDER_UNCONFIGURED);
+      expect(where.id).toEqual({ in: [] });
+    });
+
+    it("UNENFORCED matches exactly the TRIALING-expired set", () => {
+      const where = buildOrganizationWhere({ q: "", status: "UNENFORCED" }, NOW, PROVIDER_UNCONFIGURED);
+      expect(where.subscription).toEqual({ status: "TRIALING", trialEndsAt: { lt: NOW } });
+    });
+  });
+});
+
+describe("resolveEffectiveLifecycleStatus", () => {
+  describe("free beta mode off, no override active — every bucket passes through unchanged", () => {
+    it("TRIAL, PAID, LEGACY (already FULL_ACCESS, no override to apply)", () => {
+      expect(resolveEffectiveLifecycleStatus("TRIAL", "FULL_ACCESS", "FULL_ACCESS", false)).toBe("TRIAL");
+      expect(resolveEffectiveLifecycleStatus("PAID", "FULL_ACCESS", "FULL_ACCESS", false)).toBe("PAID");
+      expect(resolveEffectiveLifecycleStatus("LEGACY", "FULL_ACCESS", "FULL_ACCESS", false)).toBe("LEGACY");
+    });
+
+    it("EXPIRED, SUSPENDED, CANCELED (raw and effective agree on degraded access)", () => {
+      expect(resolveEffectiveLifecycleStatus("EXPIRED", "READ_ONLY", "READ_ONLY", false)).toBe("EXPIRED");
+      expect(resolveEffectiveLifecycleStatus("SUSPENDED", "READ_ONLY", "READ_ONLY", false)).toBe("SUSPENDED");
+      expect(resolveEffectiveLifecycleStatus("CANCELED", "READ_ONLY", "READ_ONLY", false)).toBe("CANCELED");
+    });
+  });
+
+  describe("free beta mode ON — unconditional on AccessMode, reaches TRIAL even when access never changed", () => {
+    it("TRIAL becomes FREE_BETA even though its own raw access was already FULL_ACCESS — the exact gap this correction closes: 'no trial is offered right now' is true regardless of whether this org's own trial happens to still be unexpired", () => {
+      expect(resolveEffectiveLifecycleStatus("TRIAL", "FULL_ACCESS", "FULL_ACCESS", true)).toBe("FREE_BETA");
+    });
+
+    it("EXPIRED, SUSPENDED, CANCELED become FREE_BETA (access did genuinely change here too)", () => {
+      expect(resolveEffectiveLifecycleStatus("EXPIRED", "READ_ONLY", "FULL_ACCESS", true)).toBe("FREE_BETA");
+      expect(resolveEffectiveLifecycleStatus("SUSPENDED", "READ_ONLY", "FULL_ACCESS", true)).toBe("FREE_BETA");
+      expect(resolveEffectiveLifecycleStatus("CANCELED", "READ_ONLY", "FULL_ACCESS", true)).toBe("FREE_BETA");
+    });
+
+    it("PAID and LEGACY are never touched, even under free beta mode — independently true facts, not subscription-enforcement state", () => {
+      expect(resolveEffectiveLifecycleStatus("PAID", "FULL_ACCESS", "FULL_ACCESS", true)).toBe("PAID");
+      expect(resolveEffectiveLifecycleStatus("LEGACY", "FULL_ACCESS", "FULL_ACCESS", true)).toBe("LEGACY");
+    });
+  });
+
+  describe("free beta mode off, but AccessMode still changed — the narrower, non-free-beta override", () => {
+    it("relabels to UNENFORCED, never FREE_BETA — that product mode isn't actually active", () => {
+      expect(resolveEffectiveLifecycleStatus("EXPIRED", "READ_ONLY", "FULL_ACCESS", false)).toBe("UNENFORCED");
+    });
+
+    it("relabels any non-FULL_ACCESS raw mode upgraded to FULL_ACCESS, not only READ_ONLY (e.g. the unreachable-in-practice LIMITED_WRITES case classifyOrganizationLifecycle's own INCOMPLETE branch documents)", () => {
+      expect(resolveEffectiveLifecycleStatus("PAID", "LIMITED_WRITES", "FULL_ACCESS", false)).toBe("UNENFORCED");
+    });
   });
 });
 

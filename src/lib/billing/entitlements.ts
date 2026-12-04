@@ -1,6 +1,6 @@
 import type { SubscriptionStatus } from "@/generated/prisma/enums";
 import { prisma } from "@/lib/prisma";
-import { computeAccessMode, LEGACY_ACCESS_MODE, type AccessMode } from "./access-mode";
+import { computeAccessMode, resolveEffectiveAccessMode, LEGACY_ACCESS_MODE, type AccessMode } from "./access-mode";
 import { getOrganizationUsage, countReservedPendingInvitations, type OrganizationUsage, type PrismaClientOrTx } from "./usage";
 import { getPlan, isPlanKey, LEGACY_PLAN_KEY, FREE_BETA_MAX_STORAGE_BYTES, FREE_BETA_MAX_MEMBERS, type PlanKey } from "./plans";
 import { getBillingProviderAvailability } from "./provider-availability";
@@ -139,52 +139,33 @@ export function buildOrganizationEntitlements({
     : LEGACY_ACCESS_MODE;
 
   /**
-   * P1 fix: a calendar-expired trial must never become a dead-end
-   * paywall when no real billing provider is even configured — the
-   * customer would have no way to upgrade at all (requestPlanChangeAction
-   * already safely refuses with "Billing provider is not configured" in
-   * that case; the entitlement layer must not independently lock them
-   * out of ordinary writes first). `computeAccessMode()` itself
-   * deliberately stays the pure, provider-agnostic "what does the
-   * calendar/status say" state machine — Platform Admin's own
-   * observability queries (platform-dashboard.ts, organizations.ts) call
-   * it directly and intentionally keep showing that raw calendar truth
-   * unaffected by either override below, so an operator can always see
-   * "this trial has genuinely lapsed" regardless of whether enforcement
-   * is currently acting on it. This is the one, single place that
-   * decides whether that raw result is actually enforceable right now —
-   * both server-side writes (via getOrganizationEntitlements below) and
-   * the Billing page's own status notice (view-model.ts's
-   * buildStatusNotice) read the corrected `accessMode` this produces, so
-   * the two can never disagree about what "billing disabled" means.
-   *
-   * Deliberately narrow: only the TRIALING-expired -> READ_ONLY
-   * transition is overridden. Every other status (ACTIVE, PAST_DUE,
-   * CANCELED, UNPAID, INCOMPLETE) keeps its existing behavior regardless
-   * of current provider configuration — none of those states can ever
-   * arise without a real, signature-verified provider webhook having
-   * created them in the first place (the webhook route rejects every
-   * event when the provider is unconfigured), so there is no equivalent
-   * "no way to ever have avoided this" trap for them to begin with.
-   *
-   * Free Public Beta, Slice 1: `freeBetaMode` is checked first and,
-   * unlike the override above, is deliberately UNCONDITIONAL on status —
-   * it forces FULL_ACCESS regardless of TRIALING/ACTIVE/PAST_DUE/
-   * CANCELED/UNPAID/INCOMPLETE, and regardless of `providerConfigured`.
-   * This is what satisfies the explicit requirement that adding Paddle
-   * credentials later (e.g. for internal sandbox checkout testing) must
-   * never disable beta access on its own — the narrower provider-
-   * unconfigured override above only ever helped the TRIALING-expired
-   * case, which is exactly the gap that would otherwise reopen the
-   * moment a real provider becomes configured while the beta is still
-   * running. No Subscription row is ever written by either override —
-   * both are purely a computed `accessMode`, never a database mutation.
+   * P1 fix, extended by the Platform Admin consistency fix:
+   * `computeAccessMode()` itself deliberately stays the pure, provider-
+   * agnostic "what does the calendar/status say" state machine — the one,
+   * single place that decides whether that raw result is actually
+   * enforceable right now is `resolveEffectiveAccessMode()`
+   * (access-mode.ts; see its own doc comment for the exact two overrides
+   * and why they're kept independent). Both server-side writes (via
+   * getOrganizationEntitlements below), the Billing page's own status
+   * notice (view-model.ts's buildStatusNotice), AND Platform Admin's own
+   * observability queries (platform-dashboard.ts, organizations.ts,
+   * organization-detail.ts) now all call that same shared function — no
+   * caller independently recomputes or disagrees about what "billing
+   * disabled" means. No Subscription row is ever written by either
+   * override — both are purely a computed `accessMode`, never a database
+   * mutation. An operator can still always see the raw calendar fact
+   * underneath (e.g. the detail page's own "Trial end" field, which
+   * reads straight from the Subscription row, unaffected by either
+   * override) — only the *lifecycle label and access mode shown as this
+   * organization's current state* are corrected, never the underlying
+   * historical data.
    */
-  const accessMode: AccessMode = freeBetaMode
-    ? "FULL_ACCESS"
-    : !providerConfigured && subscription?.status === "TRIALING" && rawAccessMode === "READ_ONLY"
-      ? "FULL_ACCESS"
-      : rawAccessMode;
+  const accessMode: AccessMode = resolveEffectiveAccessMode({
+    rawAccessMode,
+    subscriptionStatus: subscription?.status ?? null,
+    providerConfigured,
+    freeBetaMode,
+  });
 
   const canCreateNewResources = accessMode === "FULL_ACCESS";
 

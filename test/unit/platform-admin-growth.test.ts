@@ -5,6 +5,11 @@ import { describe, expect, it, vi } from "vitest";
 // pure helpers under test never touch either.
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 vi.mock("@/lib/platform-admin/authorization", () => ({ requirePlatformAdmin: vi.fn() }));
+// Platform Admin consistency fix: growth.ts imports startOfUtcDay from
+// platform-dashboard.ts, which now transitively imports "server-only"
+// (via ./provider-availability and ./free-beta-mode) — see
+// billing-entitlements.test.ts's own identical header comment.
+vi.mock("server-only", () => ({}));
 
 const {
   GROWTH_PERIOD_DAYS,
