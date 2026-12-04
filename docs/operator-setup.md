@@ -475,6 +475,77 @@ exactly one command — `npm run prisma:prod:status` — and nothing else.
   ship the dependent code as a separate, later deploy — never rely on
   code and its own migration landing in the same moment.
 
+### Google sign-in — Production rollout status
+
+**Live as of 2026-12-03.** PR #241 merged, the additive `GoogleSignupMarker`
+migration was applied via the guarded `npm run prisma:prod:deploy`
+(confirmed `Database schema is up to date!` immediately after, and
+independently by the same automated migration-status workflow described
+above), and `GOOGLE_AUTH_ENABLED=true` is set on Vercel's Production
+environment. A real sign-in on `https://app.aqenra.com/login`, using an
+existing staff account, was confirmed in a real browser to reach that
+account's existing workspace.
+
+**Confirmed, not merely configured:**
+- The "Continue with Google" button renders on the real, live `/login`
+  and `/signup` pages (checked directly against the deployed HTML).
+- `GET /auth/callback` with no code redirects to `/login` with the
+  intended generic error toast — the deployed error-handling path works,
+  not only the happy path.
+- The OAuth client's **publishing status** (a distinct Google Cloud
+  field from branding verification below — this one controls *who can
+  attempt sign-in at all*) is **In production**, confirmed in Google
+  Cloud Console's own Audience page — not merely configured in this
+  repo's own flag.
+- **Scope verification:** Google Cloud Console itself reported, for the
+  scopes this OAuth client is currently configured with, that
+  verification is not required — an operator observation in Google's
+  own UI, not an inference. Independently, the code confirms why that's
+  consistent: `signInWithGoogle()`
+  (`src/lib/auth/google-sign-in-action.ts`) passes no `scopes` option to
+  `signInWithOAuth()` at all, so only Google's default minimal scopes
+  (effectively `openid`/`email`/`profile`) are ever requested — the
+  category Google's formal verification process doesn't cover. Neither
+  of these is a statement about branding verification, which is tracked
+  separately below.
+
+**Still open, stated precisely so it is never overclaimed:**
+- **Brand verification is mid-flight, not done.** Domain ownership for
+  `aqenra.com` was verified 2026-12-04 ~10:24 Bangkok time; Google
+  requires waiting 24 hours before the branding/logo check can be
+  retried (earliest retry: 2026-12-05, ~10:24 Bangkok time). Whether the
+  consent screen actually renders the intended Aqenra branding (versus a
+  generic icon) for a user outside the existing test-user list is
+  unconfirmed until that retry succeeds.
+- **The brand-new-identity onboarding flow
+  (`/signup/complete`, the marker-based completion screen) has not been
+  exercised end to end with a genuinely new Google identity in a real
+  browser**, after the `GoogleSignupMarker` security fix. Only a
+  returning, already-provisioned account's sign-in has been confirmed
+  live. Automated (mocked/injected) coverage for the new-identity path is
+  extensive — see PR #241's own description — but that is not the same
+  claim as a real browser round trip. The safest way to close this,
+  without creating a third test account, is the local `supabase start`
+  stack described in this repo's own README ("Local Google sign-in
+  testing") with a genuinely new Google identity, which never touches
+  the shared Production/Preview database.
+- **The consent screen's "User support email"** (shown to end users)
+  still shows its original address. This is a dropdown in Google Cloud
+  Console → OAuth consent screen → Branding, restricted to addresses
+  Google can already verify you control — changing it to a new address
+  not already selectable there means creating a Google Group for that
+  address first, then selecting it. This is distinct from the
+  "Developer contact information" field, which Google uses to reach the
+  project owner and is never shown to end users.
+
+**What this section does not cover:** the Production database backup
+taken ahead of this migration (`docs/operator-setup.md`'s own
+"Target verification" section above covers the guard that verified its
+target) has not had a complete Supabase-compatible restore rehearsal
+performed against it, and does not include uploaded Storage file
+contents — both remain open, tracked separately from this feature's own
+rollout.
+
 ### Live payments
 
 Live billing is disabled by construction — there is no code path in this
