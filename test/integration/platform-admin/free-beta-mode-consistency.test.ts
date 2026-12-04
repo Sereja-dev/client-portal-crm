@@ -140,7 +140,7 @@ describe("baseline (no FREE_BETA_MODE set) — the always-on, narrower, non-Free
     }
   });
 
-  it("getPlatformDashboardData: a calendar-expired TRIALING org is counted in activeTrials, never expiredTrials, and freeBetaTrials stays unaffected", async () => {
+  it("getPlatformDashboardData: a calendar-expired TRIALING org is counted in activeTrials, never expiredTrials, and freeBetaOrganizations stays unaffected", async () => {
     asPlatformAdmin();
     const before = await getPlatformDashboardData(new Date());
     const org = await createOrgWithSubscription({ planKey: "TRIAL", status: "TRIALING", trialEndsAt: PAST });
@@ -148,7 +148,7 @@ describe("baseline (no FREE_BETA_MODE set) — the always-on, narrower, non-Free
       const after = await getPlatformDashboardData(new Date());
       expect(after.kpis.activeTrials).toBe(before.kpis.activeTrials + 1);
       expect(after.kpis.expiredTrials).toBe(before.kpis.expiredTrials);
-      expect(after.kpis.freeBetaTrials).toBe(before.kpis.freeBetaTrials);
+      expect(after.kpis.freeBetaOrganizations).toBe(before.kpis.freeBetaOrganizations);
     } finally {
       await cleanupOrg(org);
     }
@@ -247,20 +247,37 @@ describe("FREE_BETA_MODE=true — the broader, unconditional override", () => {
     }
   });
 
-  it("getPlatformDashboardData: both active and expired trials move into freeBetaTrials, and both activeTrials/expiredTrials themselves report 0", async () => {
+  it("getPlatformDashboardData: both active and expired trials move into freeBetaOrganizations, and both activeTrials/expiredTrials themselves report 0", async () => {
     asPlatformAdmin();
+    process.env.FREE_BETA_MODE = "true";
     const before = await getPlatformDashboardData(new Date());
     const expiredOrg = await createOrgWithSubscription({ planKey: "TRIAL", status: "TRIALING", trialEndsAt: PAST });
     const activeOrg = await createOrgWithSubscription({ planKey: "TRIAL", status: "TRIALING", trialEndsAt: FUTURE });
     try {
-      process.env.FREE_BETA_MODE = "true";
       const after = await getPlatformDashboardData(new Date());
       expect(after.kpis.activeTrials).toBe(0);
       expect(after.kpis.expiredTrials).toBe(0);
-      expect(after.kpis.freeBetaTrials).toBe(before.kpis.activeTrials + before.kpis.expiredTrials + 2);
+      expect(after.kpis.freeBetaOrganizations).toBe(before.kpis.freeBetaOrganizations + 2);
     } finally {
       await cleanupOrg(expiredOrg);
       await cleanupOrg(activeOrg);
+    }
+  });
+
+  it("getPlatformDashboardData: freeBetaOrganizations also counts an UNPAID (non-trial-shaped) organization — never undercounts by only looking at trials", async () => {
+    asPlatformAdmin();
+    process.env.FREE_BETA_MODE = "true";
+    const before = await getPlatformDashboardData(new Date());
+    const org = await createOrgWithSubscription({ planKey: "STARTER", status: "UNPAID" });
+    try {
+      const after = await getPlatformDashboardData(new Date());
+      expect(after.kpis.freeBetaOrganizations).toBe(before.kpis.freeBetaOrganizations + 1);
+      // Confirms this is the SAME set the list page's own FREE_BETA
+      // filter returns, not an independently-derived number.
+      const freeBeta = await listOrganizations(parseOrganizationListParams({ status: "FREE_BETA" }), new Date());
+      expect(freeBeta.organizations.some((o) => o.id === org.id)).toBe(true);
+    } finally {
+      await cleanupOrg(org);
     }
   });
 });

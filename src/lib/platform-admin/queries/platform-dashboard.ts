@@ -4,24 +4,34 @@ import { computeAccessMode, isAccessOverrideActive, type SubscriptionStateInput 
 import { getBillingProviderAvailability } from "@/lib/billing/provider-availability";
 import { isFreeBetaModeEnabled } from "@/lib/billing/free-beta-mode";
 import { DEFAULT_FREE_PLAN_KEY } from "@/lib/billing/plans";
+import { buildOrganizationWhere } from "./organizations";
 
 export type PlatformDashboardKpis = {
   organizations: number;
   activeTrials: number;
   expiredTrials: number;
   /**
-   * Platform Admin consistency fix. Organizations whose Subscription is
-   * TRIALING — expired or not — while Free Beta Mode is genuinely
-   * active (never the narrower provider-unconfigured-only override —
-   * see access-mode.ts's own resolveEffectiveAccessMode doc comment for
-   * why the two are kept distinct). Free Beta Mode's own product-level
-   * meaning is "there is no trial being offered right now, period," so
-   * `activeTrials`/`expiredTrials` both report 0 while this is nonzero
-   * — the same partition organizations.ts's own FREE_BETA lifecycle
-   * bucket already makes on the Organization Explorer list, so this
-   * dashboard's KPIs can never disagree with what that page shows.
+   * Platform Admin consistency fix, corrected wording. Every
+   * organization currently shown as the Organization Explorer's own
+   * FREE_BETA lifecycle bucket — TRIALING (expired or not), UNPAID, or
+   * an ended PAST_DUE/CANCELED — while Free Beta Mode is genuinely
+   * active (never the narrower provider-unconfigured-only override,
+   * which gets no dashboard KPI of its own — see access-mode.ts's own
+   * resolveEffectiveAccessMode doc comment for why the two are kept
+   * distinct). Computed via the exact same buildOrganizationWhere()
+   * filter the list page's own "Free Beta" status filter uses — never a
+   * second, independently-derived count — so this number always equals
+   * what clicking that filter there would show.
+   *
+   * Deliberately never named with the word "trial": Free Beta Mode's
+   * own product meaning is "no trial is being offered right now, full
+   * stop," and this count is not limited to organizations whose own
+   * Subscription happens to be trial-shaped — labeling it that way
+   * would risk implying customers are currently on a trial. See
+   * `activeTrials`/`expiredTrials` above, which both correctly report 0
+   * while this is nonzero.
    */
-  freeBetaTrials: number;
+  freeBetaOrganizations: number;
   activeSubscriptions: number;
   /**
    * Aqenra Free plan — organizations currently provisioned on the FREE
@@ -112,37 +122,36 @@ export function countActiveAndExpiredTrials(
 }
 
 /**
- * Platform Admin consistency fix, corrected. countActiveAndExpiredTrials()
- * above stays exactly what it already was — the raw, calendar-only
- * split, so its own existing tests keep passing unchanged and still
- * prove that boundary logic in isolation. This is the dashboard's own
- * equivalent of organizations.ts's resolveEffectiveLifecycleStatus —
- * two independent corrections, matching its two independent overrides:
+ * Platform Admin consistency fix. countActiveAndExpiredTrials() above
+ * stays exactly what it already was — the raw, calendar-only split, so
+ * its own existing tests keep passing unchanged and still prove that
+ * boundary logic in isolation. This function decides what's actually
+ * true to *display* as "how many organizations are currently trialing":
  *
- * 1. `freeBetaMode` genuinely on: EVERY TRIALING row, expired or not,
- *    moves into `freeBetaTrials` — unconditional on whether that
- *    specific row's own AccessMode ever changed (an unexpired trial was
- *    already FULL_ACCESS before Free Beta Mode existed), because the
- *    product itself isn't offering trials right now at all. Both
- *    `active`/`expired` report 0 in this case — never a stale nonzero
- *    "Active trials" sitting next to a list page where no org shows as
- *    "Trial" anymore.
+ * 1. `freeBetaMode` genuinely on: both `active`/`expired` report 0,
+ *    unconditional on whether any specific row's own AccessMode ever
+ *    changed (an unexpired trial was already FULL_ACCESS before Free
+ *    Beta Mode existed) — the product itself isn't offering a trial to
+ *    anyone right now, so there is no honest "Active trials" count to
+ *    show at all. Where those organizations went is `freeBetaOrganizations`
+ *    below, not a field here — this function only ever reports on the
+ *    trial-specific KPIs, never redefines what they mean.
  * 2. `freeBetaMode` off but `expiredOverridden` (the narrower, non-free-
- *    beta override): only the raw-expired subset is rescued — an
- *    unexpired trial is genuinely unaffected, so it correctly stays in
- *    `active` either way.
+ *    beta override): only the raw-expired subset is rescued into
+ *    `active` — an unexpired trial is genuinely unaffected, so it
+ *    correctly stays in `active` either way.
  */
 export function applyEffectiveTrialCounts(
   raw: { active: number; expired: number },
   { freeBetaMode, expiredOverridden }: { freeBetaMode: boolean; expiredOverridden: boolean },
-): { active: number; expired: number; freeBetaTrials: number } {
+): { active: number; expired: number } {
   if (freeBetaMode) {
-    return { active: 0, expired: 0, freeBetaTrials: raw.active + raw.expired };
+    return { active: 0, expired: 0 };
   }
   if (expiredOverridden) {
-    return { active: raw.active + raw.expired, expired: 0, freeBetaTrials: 0 };
+    return { active: raw.active + raw.expired, expired: 0 };
   }
-  return { active: raw.active, expired: raw.expired, freeBetaTrials: 0 };
+  return raw;
 }
 
 /**
@@ -150,8 +159,11 @@ export function applyEffectiveTrialCounts(
  * cross-organization read — see src/lib/platform-admin/authorization.ts
  * for why that's the entire point of this module, and
  * check-platform-admin-security.mjs for the check that keeps it that way.
- * One Promise.all, same shape as (dashboard)/dashboard/query.ts's own
- * getDashboardAnalytics.
+ * One Promise.all for every real database read, same shape as
+ * (dashboard)/dashboard/query.ts's own getDashboardAnalytics — preceded
+ * only by the zero-IO override resolution freeBetaOrganizations needs
+ * to build its own WHERE clause before that Promise.all can even be
+ * constructed (see that field's own doc comment).
  *
  * PLATFORM_ADMIN_EXECUTION_AUTHORIZATION_AUDIT correction: requirePlatformAdmin()
  * as the first awaited operation — see organization-detail.ts's own
@@ -165,12 +177,24 @@ export async function getPlatformDashboardData(now: Date): Promise<PlatformDashb
   const todayStart = startOfUtcDay(now);
   const sevenDaysAgo = new Date(now.getTime() - SEVEN_DAYS_MS);
 
+  // Resolved first, separately — zero-IO (see provider-availability.ts's
+  // own doc comment), so this adds no real latency — because
+  // freeBetaOrganizations below needs it to build its own WHERE clause
+  // before the main Promise.all can even be constructed. Same facts
+  // listOrganizations()/getOrganizationEntitlements() already resolve
+  // the same way, so this dashboard's KPIs can never disagree with what
+  // the Organization Explorer or the app itself is enforcing.
+  const overrides = {
+    providerConfigured: (await getBillingProviderAvailability()).configured,
+    freeBetaMode: isFreeBetaModeEnabled(),
+  };
+
   const [
-    providerAvailability,
     organizations,
     trialingSubscriptions,
     activeSubscriptions,
     freeOrganizations,
+    freeBetaOrganizations,
     staffUsers,
     portalUsers,
     clients,
@@ -180,11 +204,6 @@ export async function getPlatformDashboardData(now: Date): Promise<PlatformDashb
     registrationsLast7Days,
     newestOrganizations,
   ] = await Promise.all([
-    // Zero-IO (see provider-availability.ts's own doc comment) — resolved
-    // once here, same as listOrganizations()/getOrganizationEntitlements()
-    // already do, so this dashboard's own KPIs can never disagree with
-    // what the Organization Explorer or the app itself is enforcing.
-    getBillingProviderAvailability(),
     prisma.organization.count(),
     prisma.subscription.findMany({
       where: { status: "TRIALING" },
@@ -192,6 +211,10 @@ export async function getPlatformDashboardData(now: Date): Promise<PlatformDashb
     }),
     prisma.subscription.count({ where: { status: "ACTIVE" } }),
     prisma.subscription.count({ where: { planKey: DEFAULT_FREE_PLAN_KEY } }),
+    // The exact same filter the list page's own "Free Beta" status
+    // option applies (buildOrganizationWhere, organizations.ts) — see
+    // this field's own doc comment above for why.
+    prisma.organization.count({ where: buildOrganizationWhere({ q: "", status: "FREE_BETA" }, now, overrides) }),
     prisma.user.count(),
     prisma.portalUser.count(),
     prisma.client.count(),
@@ -207,14 +230,9 @@ export async function getPlatformDashboardData(now: Date): Promise<PlatformDashb
   ]);
 
   const rawTrialCounts = countActiveAndExpiredTrials(trialingSubscriptions, now);
-  const freeBetaMode = isFreeBetaModeEnabled();
-  const expiredOverridden = isAccessOverrideActive({
-    isTrialingStatus: true,
-    providerConfigured: providerAvailability.configured,
-    freeBetaMode,
-  });
-  const { active: activeTrials, expired: expiredTrials, freeBetaTrials } = applyEffectiveTrialCounts(rawTrialCounts, {
-    freeBetaMode,
+  const expiredOverridden = isAccessOverrideActive({ isTrialingStatus: true, ...overrides });
+  const { active: activeTrials, expired: expiredTrials } = applyEffectiveTrialCounts(rawTrialCounts, {
+    freeBetaMode: overrides.freeBetaMode,
     expiredOverridden,
   });
 
@@ -223,7 +241,7 @@ export async function getPlatformDashboardData(now: Date): Promise<PlatformDashb
       organizations,
       activeTrials,
       expiredTrials,
-      freeBetaTrials,
+      freeBetaOrganizations,
       activeSubscriptions,
       freeOrganizations,
       staffUsers,

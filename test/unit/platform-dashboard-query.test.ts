@@ -74,15 +74,13 @@ describe("applyEffectiveTrialCounts", () => {
     expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: false, expiredOverridden: false })).toEqual({
       active: 3,
       expired: 2,
-      freeBetaTrials: 0,
     });
   });
 
-  it("free beta mode: moves BOTH active and expired into freeBetaTrials — unconditional, since no trial is offered at all right now", () => {
+  it("free beta mode: both active and expired report 0 — unconditional, since no trial is offered at all right now (where those organizations are counted instead is a separate, direct count query, not this function's concern)", () => {
     expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: true, expiredOverridden: true })).toEqual({
       active: 0,
       expired: 0,
-      freeBetaTrials: 5,
     });
   });
 
@@ -90,15 +88,13 @@ describe("applyEffectiveTrialCounts", () => {
     expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: true, expiredOverridden: false })).toEqual({
       active: 0,
       expired: 0,
-      freeBetaTrials: 5,
     });
   });
 
-  it("narrower override (free beta mode off): folds only expired into active, zeroes expired, freeBetaTrials stays 0", () => {
+  it("narrower override (free beta mode off): folds only expired into active, zeroes expired", () => {
     expect(applyEffectiveTrialCounts({ active: 3, expired: 2 }, { freeBetaMode: false, expiredOverridden: true })).toEqual({
       active: 5,
       expired: 0,
-      freeBetaTrials: 0,
     });
   });
 
@@ -106,17 +102,14 @@ describe("applyEffectiveTrialCounts", () => {
     expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, { freeBetaMode: true, expiredOverridden: true })).toEqual({
       active: 0,
       expired: 0,
-      freeBetaTrials: 4,
     });
     expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, { freeBetaMode: false, expiredOverridden: true })).toEqual({
       active: 4,
       expired: 0,
-      freeBetaTrials: 0,
     });
     expect(applyEffectiveTrialCounts({ active: 4, expired: 0 }, { freeBetaMode: false, expiredOverridden: false })).toEqual({
       active: 4,
       expired: 0,
-      freeBetaTrials: 0,
     });
   });
 });
