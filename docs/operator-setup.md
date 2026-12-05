@@ -800,5 +800,8 @@ a read-only, on-demand, 7-day aggregate view — no retention window to
 beat, unlike Vercel's own Runtime Logs. See
 [`docs/production-observability-runbook.md`](production-observability-runbook.md)
 for the exact aggregate contract that page implements, its bounded,
-read-only manual SQL fallback, and the reasons (short Vercel retention,
-unconfirmed Resend readiness) push alerting still isn't in place.
+read-only manual SQL fallback, and the status of push alerting: the
+`/api/cron/failure-monitoring-alert` route now exists and is tested, but
+is not yet enabled — not in `vercel.json`'s `crons` list, pending
+confirmation that `RESEND_API_KEY` is actually ready for Production
+sending.

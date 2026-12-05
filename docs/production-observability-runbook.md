@@ -31,13 +31,22 @@ only true of two of the three:
   owner — see the Vercel Log Drain preflight/decision-closure reports.
   No external alerting exists. **Still blocked** — no push alerting of
   any kind exists; both this runbook and §9's page are pull-based.
-- **Email automation is blocked.** A scheduled summary email would need
-  an explicit operator-recipient decision (never assume the app's OWNER
-  role is the same person as the platform operator) and confirmed Resend
-  sender/domain readiness. `RESEND_API_KEY`/`INVITATION_FROM_EMAIL` being
-  set in Production is necessary but not sufficient — custom-domain
-  verification remains an unresolved operational limitation. **Still
-  blocked**, unchanged.
+- **Email automation's code is now built; only operational enablement
+  remains blocked.** `/api/cron/failure-monitoring-alert` reuses
+  `computeFailureMonitoringCounts()` (the same counts §9's page
+  computes) and emails `PLATFORM_ADMIN_EMAILS` — the same addresses
+  already granted Platform Admin access, used here as the recipient
+  list rather than left as a separate, unresolved decision — only when
+  at least one tracked count is non-zero. Tested end to end (auth,
+  the not-configured fail-closed path, and the alert-or-not decision —
+  see `test/integration/cron/failure-monitoring-alert.test.ts`). **Not
+  yet enabled**: not added to `vercel.json`'s `crons` list, and whether
+  `RESEND_API_KEY` is actually ready for Production sending
+  (sender/domain verification) remains genuinely unconfirmed — the same
+  open question already flagged for the backup-health-check route (see
+  `docs/backup-automation-design.md` §6). Confirming that readiness and
+  adding the one `vercel.json` line are the explicit, separate "enable"
+  steps this entry does not resolve.
 - ~~The natural automated home — a Platform Admin aggregate page — is
   blocked by a known, separately tracked issue.~~ **Resolved on both
   fronts**: Platform Admin production access itself was restored
@@ -273,10 +282,12 @@ the page changed or removed the manual queries.
 
 ## 10. Limitations and reconsideration conditions
 
-- **No push alerting still exists.** Both this runbook and §9's page are
-  pull-based — a failure is only discovered the next time someone runs
-  the manual check or opens the page. Short Vercel log retention and no
-  Log Drain remain accepted limitations (§2).
+- **No push alerting is active yet, though the code for one now exists.**
+  Both this runbook and §9's page remain pull-based *in current
+  operation* — a failure is only discovered the next time someone runs
+  the manual check or opens the page, because the alert route (§2) is
+  not wired into `vercel.json`'s `crons` list. Short Vercel log retention
+  and no Log Drain remain accepted limitations (§2).
 - `InvoiceEmailAttempt`'s existing indexes (`[invoiceId, attemptedAt]`,
   `[invoiceId, status, attemptedAt]`) are both `invoiceId`-first; a
   cross-invoice query with no `invoiceId` predicate (Queries C/D, and
@@ -287,11 +298,13 @@ the page changed or removed the manual queries.
   slow — never silently added as a side effect of an unrelated change.
 - This runbook's manual SQL remains the fallback if §9's page is ever
   unreachable — kept intentionally, not dead documentation.
-- Reconsider the remaining pull-only posture (in favor of the
-  previously-deferred Log Drain/email options) if either changes: Resend
-  sender/domain readiness and an explicit operator-recipient decision are
-  both established; or the Vercel plan changes in a way that makes log
-  retention or an external drain practical.
+- Enabling the push alert now needs only two things, neither a code
+  change: confirming `RESEND_API_KEY` is actually ready for Production
+  sending (sender/domain verification remains genuinely unconfirmed —
+  see §2), and adding the alert route to `vercel.json`'s `crons` list.
+  Reconsider the Log Drain option separately if the Vercel plan ever
+  changes in a way that makes log retention or an external drain
+  practical.
 
 ## 11. AI Assistant Monitoring V1
 
