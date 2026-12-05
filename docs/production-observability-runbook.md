@@ -31,22 +31,16 @@ only true of two of the three:
   owner — see the Vercel Log Drain preflight/decision-closure reports.
   No external alerting exists. **Still blocked** — no push alerting of
   any kind exists; both this runbook and §9's page are pull-based.
-- **Email automation's code is now built; only operational enablement
-  remains blocked.** `/api/cron/failure-monitoring-alert` reuses
-  `computeFailureMonitoringCounts()` (the same counts §9's page
-  computes) and emails `PLATFORM_ADMIN_EMAILS` — the same addresses
-  already granted Platform Admin access, used here as the recipient
-  list rather than left as a separate, unresolved decision — only when
-  at least one tracked count is non-zero. Tested end to end (auth,
-  the not-configured fail-closed path, and the alert-or-not decision —
-  see `test/integration/cron/failure-monitoring-alert.test.ts`). **Not
-  yet enabled**: not added to `vercel.json`'s `crons` list, and whether
-  `RESEND_API_KEY` is actually ready for Production sending
-  (sender/domain verification) remains genuinely unconfirmed — the same
-  open question already flagged for the backup-health-check route (see
-  `docs/backup-automation-design.md` §6). Confirming that readiness and
-  adding the one `vercel.json` line are the explicit, separate "enable"
-  steps this entry does not resolve.
+- **In-app push notice: implemented and live** — see §9a. An
+  email-sending alternative (`/api/cron/failure-monitoring-alert`) was
+  built and tested in an earlier pass but was never enabled (never
+  added to `vercel.json`'s `crons` list) and has since been removed
+  entirely: the owner's chosen direction for this signal is in-app, not
+  email, and keeping an unused, never-wired email route alongside the
+  real in-app mechanism would misleadingly suggest two active alerting
+  paths where there is only one. `computeFailureMonitoringCounts()`
+  itself is unaffected — it is still the shared aggregate both §9's page
+  and §9a's indicator call.
 - ~~The natural automated home — a Platform Admin aggregate page — is
   blocked by a known, separately tracked issue.~~ **Resolved on both
   fronts**: Platform Admin production access itself was restored
@@ -280,14 +274,52 @@ This runbook's own manual SQL (§6) remains the fallback if the Platform
 Admin page is ever unreachable for any reason — nothing about building
 the page changed or removed the manual queries.
 
+## 9a. Implemented: the Platform Admin header failure indicator
+
+**Built and live** (no separate enable step — it ships as part of the
+same `(platform-admin)` layout every page already renders through).
+`src/components/platform-admin/failure-alert-indicator.tsx`, fed by
+`src/lib/platform-admin/queries/failure-alert-status.ts`'s
+`getFailureAlertStatus()` — a thin, `requirePlatformAdmin()`-guarded
+wrapper around the same `computeFailureMonitoringCounts()` §9's page
+calls. Deliberately scoped to only billing webhook and invoice-email
+failures (not the PDF archive reconciliation counts, which already have
+their own daily automated job and their own section on the full page) —
+this keeps the header-level signal narrow and specific rather than a
+catch-all.
+
+Resolved server-side, on every Platform Admin page request (the layout
+is already fully dynamic — it reads the session via `cookies()` to
+authorize every page — so this adds no new caching concern and no
+client-side polling of any kind). An administrator sees the current
+state the moment they load or navigate to any Platform Admin page, with
+no separate refresh action needed.
+
+Three states, rendered distinctly, never conflated:
+- **Checked, failures found** — a danger-toned icon with a numeric
+  badge (webhook + invoice-email counts combined), expandable to a short
+  summary and a direct link into `/platform-admin/observability`.
+- **Checked, clear** — a quiet, unbadged icon; still expandable, still
+  links to the full page.
+- **Check itself failed** — a distinctly warning-toned icon (a different
+  visual treatment from both states above, plus its own explicit
+  "status unavailable" wording) — never rendered as, or mistaken for,
+  "clear". `getFailureAlertStatus()`'s own return type is a discriminated
+  union (`checked: false` has no `hasFailures` field at all), so a caller
+  cannot accidentally treat "unknown" as "zero" even by a careless
+  truthiness check.
+
 ## 10. Limitations and reconsideration conditions
 
-- **No push alerting is active yet, though the code for one now exists.**
-  Both this runbook and §9's page remain pull-based *in current
-  operation* — a failure is only discovered the next time someone runs
-  the manual check or opens the page, because the alert route (§2) is
-  not wired into `vercel.json`'s `crons` list. Short Vercel log retention
-  and no Log Drain remain accepted limitations (§2).
+- **Push notice for this signal is now in-app, not email or log-based.**
+  §9a's header indicator closes the "pull-only" gap this section
+  previously described for billing webhook and invoice-email failures
+  specifically — an administrator no longer has to remember to open the
+  Observability page to notice those two categories. PDF archive
+  reconciliation failures, and anything outside those two categories,
+  remain pull-based exactly as before. Short Vercel log retention and no
+  Log Drain remain accepted limitations (§2) for anything this
+  mechanism does not cover.
 - `InvoiceEmailAttempt`'s existing indexes (`[invoiceId, attemptedAt]`,
   `[invoiceId, status, attemptedAt]`) are both `invoiceId`-first; a
   cross-invoice query with no `invoiceId` predicate (Queries C/D, and
@@ -298,13 +330,9 @@ the page changed or removed the manual queries.
   slow — never silently added as a side effect of an unrelated change.
 - This runbook's manual SQL remains the fallback if §9's page is ever
   unreachable — kept intentionally, not dead documentation.
-- Enabling the push alert now needs only two things, neither a code
-  change: confirming `RESEND_API_KEY` is actually ready for Production
-  sending (sender/domain verification remains genuinely unconfirmed —
-  see §2), and adding the alert route to `vercel.json`'s `crons` list.
-  Reconsider the Log Drain option separately if the Vercel plan ever
+- Reconsider the Log Drain option separately if the Vercel plan ever
   changes in a way that makes log retention or an external drain
-  practical.
+  practical — unrelated to §9a, which never touches logs at all.
 
 ## 11. AI Assistant Monitoring V1
 

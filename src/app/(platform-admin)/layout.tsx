@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { requirePlatformAdmin } from "@/lib/platform-admin/authorization";
+import { getFailureAlertStatus } from "@/lib/platform-admin/queries/failure-alert-status";
+import { FailureAlertIndicator } from "@/components/platform-admin/failure-alert-indicator";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 
 const links = [
@@ -29,6 +31,7 @@ export default async function PlatformAdminLayout({
   children: React.ReactNode;
 }) {
   const { email } = await requirePlatformAdmin();
+  const failureAlertStatus = await getFailureAlertStatus();
 
   return (
     <div className="bg-surface-recessed min-h-screen">
@@ -57,7 +60,10 @@ export default async function PlatformAdminLayout({
               ))}
             </nav>
           </div>
-          <span className="text-text-muted text-xs">{email}</span>
+          <div className="flex items-center gap-2">
+            <FailureAlertIndicator status={failureAlertStatus} />
+            <span className="text-text-muted text-xs">{email}</span>
+          </div>
         </div>
       </header>
       <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">{children}</main>
