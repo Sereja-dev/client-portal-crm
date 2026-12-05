@@ -13,13 +13,15 @@ plainly rather than proposing the excluded option anyway.
 Status: **no backup automation is implemented or enabled.** Nothing here
 runs, is scheduled, or has ever run against Production. See
 `docs/operator-setup.md`'s "Production backup and restore" section for
-what already exists today — the one manual database backup, its verified
-off-machine copy, and the one manual, supervised Storage export — all
-performed by a human running an existing script, once each, with
-Production-admin-equivalent access used only in that human-supervised,
-immediately-bounded way. That pattern is not what this document is
-proposing to change for the parts that cannot be safely automated — see
-the conclusions below.
+what already exists today — the one manual, point-in-time database
+backup, its verified off-machine copy, and the one manual, point-in-time,
+supervised Storage export — all performed by a human running an existing
+script, once each, with Production-admin-equivalent access used only in
+that human-supervised, immediately-bounded way. Each is a snapshot of the
+state at the moment it was taken, not an ongoing or repeating process —
+nothing protects data written since. That pattern is not what this
+document is proposing to change for the parts that cannot be safely
+automated — see the conclusions below.
 
 Every claim below marked "confirmed" was tested against disposable,
 isolated infrastructure (local Supabase stacks, a disposable Postgres
@@ -40,22 +42,32 @@ kind**.
 
 Per Supabase's official documentation (`https://supabase.com/docs/guides/platform/backups`,
 `https://supabase.com/pricing`):
-- **Daily Backups** are included at no extra cost on the Pro (7-day
-  retention), Team (14-day), and Enterprise (up to 30-day) plans. The
-  Free plan has none — Supabase's own docs recommend Free-plan projects
-  "regularly export their data using the Supabase CLI `db dump` command"
-  (the same mechanism `backup-production-db.sh` already uses).
-- **PITR** is a paid add-on on Pro/Team/Enterprise (from ~$100/month for
-  7-day retention, billed hourly), not included on Free.
+- **Daily Backups** are a feature of the Pro (7-day retention), Team
+  (14-day), and Enterprise (up to 30-day) plans — not a separate paid
+  add-on on top of the plan price, though the documentation does not use
+  the exact words "no extra cost," and Enterprise's own backup terms are
+  listed as "Custom" on the pricing page rather than a fixed number. Pro
+  starts at $25/month per Supabase's current pricing page. The Free plan
+  has none — Supabase's own docs recommend Free-plan projects "regularly
+  export their data using the Supabase CLI `db dump` command and maintain
+  off-site backups" (the same mechanism `backup-production-db.sh` already
+  uses).
+- **PITR** is a paid add-on on top of Pro/Team/Enterprise (from ~$100/month
+  for 7-day retention, billed hourly; ~$200/month for 14 days; ~$400/month
+  for 28 days; Enterprise can get longer retention still), not included on
+  Free. Enabling PITR **replaces** Daily Backups — the documentation
+  states projects do not get both at once.
 - **Confirmed: this project's Supabase project is currently on the Free
   plan** — neither feature is available today without a paid upgrade,
   which is the project owner's own cost decision, not something assumed
   or recommended here either way.
-- **Confirmed by the documentation, explicitly, for both features:**
-  "Database backups do not include objects you store via the Storage
-  API, as the database only includes metadata about these objects."
-  Neither Daily Backups nor PITR ever covers actual Storage file bytes,
-  regardless of plan.
+- **Confirmed by the documentation, explicitly:** "Database backups do
+  not include objects you store via the Storage API, as the database only
+  includes metadata about these objects." This sentence is general to
+  "Database backups," not stated separately for PITR by name — treating
+  it as applying to both is a reasonable reading of the page's structure,
+  not a second, independent quote. Either way, no Supabase-managed
+  database backup mechanism covers actual Storage file bytes.
 - Restoration is self-service (Dashboard → Database → Backups), in-place
   or into a duplicated project; the documentation is ambiguous/internally
   inconsistent about whether a backup can be downloaded as a portable
@@ -163,15 +175,26 @@ Reconfirmed directly against Supabase's own documentation
 (`https://supabase.com/docs/guides/storage/s3/authentication`,
 `https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore`,
 `https://supabase.com/docs/guides/self-hosting/copy-from-platform-s3`):
-every documented way to move actual Storage object bytes — the Storage
-S3-compatible endpoint, the Storage API with a service-role key, or
-Supabase's own documented migration script (which literally says "Get the
-secret keys or service_role keys") — requires full read/write/delete
-access, with no dashboard or API option to scope it down to read-only or
-to specific buckets. No dedicated "Storage backup" feature exists in
-Supabase's documentation at all (checked the full docs index; only Copy,
-Delete, Download, Object Versioning, Lifecycle Policies, and Buckets
-pages exist for Storage, none framed as backup).
+Supabase's own authentication docs state plainly, "S3 access keys provide
+full access to all S3 operations across all buckets and bypass RLS
+policies" — confirmed, quoted directly, not inferred. Supabase's own
+documented Storage migration script also explicitly instructs the reader
+to "Get the secret keys or service_role keys," i.e. the same
+full-privilege credential. **What the documentation does not do** is
+explicitly confirm the *absence* of any way to scope an S3 key down —
+that is a negative claim the docs don't make either way, so it is stated
+here as "not documented as available," not "confirmed impossible." The
+one scoped alternative the same page does document — a Session Token
+using a signed-in user's own JWT, which does respect Storage RLS — is
+inherently per end-user, not a blanket credential a backup job could
+authenticate as; building a custom RLS policy to grant such a token
+backup-wide read access would itself be a Production policy change, not
+evaluated further here. No dedicated "Storage backup" feature exists in
+the Supabase documentation pages checked here (only Copy, Delete,
+Download, Object Versioning, Lifecycle Policies, and Buckets pages exist
+for Storage, none framed as backup) — reported as "not found in the
+pages checked," not as a claim that no such feature exists anywhere on
+Supabase's site.
 
 This is architectural, not a gap in searching: logical replication
 (§1c) cannot help here either, for a reason beyond RLS — Storage object
@@ -239,11 +262,28 @@ place.
 change) checks `aqenra-backups`' latest commit timestamp via the GitHub
 API — confirmed, read-only, against the real repository — and would
 email `PLATFORM_ADMIN_EMAILS` via the existing `sendEmailViaResend`
-helper if it is older than 36 hours. This uses Vercel Cron, a completely
-separate scheduling system from GitHub Actions, already active on this
-project (six existing jobs in `vercel.json`) — chosen specifically
-because a check sharing its scheduler with whatever it is monitoring
-cannot detect that scheduler failing to fire at all.
+helper if it is older than 30 days. That threshold is deliberately set
+for "has this been completely forgotten about," not "did last night's
+automated job succeed" — there is no automated job today, so a
+short/daily threshold would just alert constantly and become noise. This
+uses Vercel Cron, a completely separate scheduling system from GitHub
+Actions, already active on this project (six existing jobs in
+`vercel.json`) — chosen specifically because a check sharing its
+scheduler with whatever it is monitoring cannot detect that scheduler
+failing to fire at all.
+
+Confirmed with real integration tests (`test/integration/cron/backup-health-check.test.ts`,
+9 passing): authorization is enforced identically to every other cron
+route in this app (401 without the correct bearer secret, including when
+`CRON_SECRET` itself is unset, and a session cookie is never a
+substitute); and — the specific thing worth stating plainly — **calling
+this route right now, with the correct secret, before
+`BACKUP_REPO_READONLY_TOKEN` exists, makes zero outbound calls**: no
+GitHub API request, no email send, just a controlled 500. The route is
+reachable the moment it is deployed (it is an ordinary Next.js API
+route, independent of whether it is in `vercel.json`'s `crons` list —
+confirmed, not assumed), but has no effect without both the correct
+bearer secret and its own configuration.
 
 **Not yet confirmed:** whether `RESEND_API_KEY` is Sensitive-flagged the
 way `SUPABASE_SERVICE_ROLE_KEY` was found to be; an attempt to check was

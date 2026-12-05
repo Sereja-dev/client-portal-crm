@@ -24,7 +24,15 @@ export const dynamic = "force-dynamic";
 //   - RESEND_API_KEY / INVITATION_FROM_EMAIL / PLATFORM_ADMIN_EMAILS
 //     already exist for other purposes; reused here as-is.
 const BACKUP_REPO = "Sereja-dev/aqenra-backups";
-const STALE_AFTER_HOURS = 36;
+// 30 days, not a daily-backup threshold: see
+// docs/backup-automation-design.md's conclusion that no backup
+// automation is enabled — today's backups are manual and occasional, so
+// a short threshold tuned for a daily automated job would alert
+// constantly and become noise instead of a signal. This is a "has this
+// been completely forgotten about" check, not a "did last night's job
+// succeed" check. Re-tune this if backup automation (or a committed
+// manual cadence) is ever actually enabled.
+const STALE_AFTER_HOURS = 24 * 30;
 
 async function getLatestBackupCommitDate(token: string): Promise<Date | null> {
   const response = await fetch(`https://api.github.com/repos/${BACKUP_REPO}/commits?per_page=1`, {
