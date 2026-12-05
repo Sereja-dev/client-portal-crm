@@ -797,11 +797,10 @@ is deliberately turned on.
 `WebhookEvent` and `InvoiceEmailAttempt` durable failure state is visible
 at **Platform Admin → Observability** (`/platform-admin/observability`),
 a read-only, on-demand, 7-day aggregate view — no retention window to
-beat, unlike Vercel's own Runtime Logs. See
+beat, unlike Vercel's own Runtime Logs. A header indicator, visible on
+every Platform Admin page, already surfaces billing webhook and
+invoice-email failures without needing to open that page first — no
+separate enable step, no email, no new credential. See
 [`docs/production-observability-runbook.md`](production-observability-runbook.md)
-for the exact aggregate contract that page implements, its bounded,
-read-only manual SQL fallback, and the status of push alerting: the
-`/api/cron/failure-monitoring-alert` route now exists and is tested, but
-is not yet enabled — not in `vercel.json`'s `crons` list, pending
-confirmation that `RESEND_API_KEY` is actually ready for Production
-sending.
+§9/§9a for the exact aggregate contract, the header indicator's three
+states, and its bounded, read-only manual SQL fallback.

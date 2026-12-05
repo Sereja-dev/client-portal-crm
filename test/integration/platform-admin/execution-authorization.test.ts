@@ -7,6 +7,7 @@ import { listOrganizations, parseOrganizationListParams } from "@/lib/platform-a
 import { listUsers, parseUserListParams } from "@/lib/platform-admin/queries/users";
 import { getPlatformDashboardData } from "@/lib/platform-admin/queries/platform-dashboard";
 import { getFailureMonitoringSummary } from "@/lib/platform-admin/queries/failure-monitoring";
+import { getFailureAlertStatus } from "@/lib/platform-admin/queries/failure-alert-status";
 import PlatformAdminConfigurationPage from "@/app/(platform-admin)/platform-admin/configuration/page";
 import * as platformBillingConfig from "@/lib/billing/platform-billing-config";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
@@ -269,6 +270,32 @@ describe("getFailureMonitoringSummary — execution-level guard", () => {
     await getFailureMonitoringSummary(new Date());
     expect(spy).toHaveBeenCalledTimes(1);
     expect(archiveSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("getFailureAlertStatus — execution-level guard (Platform Admin header indicator's own data source)", () => {
+  it("unauthenticated: zero Prisma calls, redirects to /login", async () => {
+    asUnauthenticated();
+    const spy = vi.spyOn(prisma.webhookEvent, "groupBy");
+    const signal = await catchRedirect(() => getFailureAlertStatus());
+    expect(signal.url).toBe("/login?reason=session_expired");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("authenticated non-admin: zero Prisma calls, redirects to /dashboard", async () => {
+    asNonAdmin();
+    const spy = vi.spyOn(prisma.webhookEvent, "groupBy");
+    const signal = await catchRedirect(() => getFailureAlertStatus());
+    expect(signal.url).toBe("/dashboard");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("allowlisted admin: the real check still executes and returns a checked result", async () => {
+    asPlatformAdmin();
+    const spy = vi.spyOn(prisma.webhookEvent, "groupBy");
+    const status = await getFailureAlertStatus();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(status.checked).toBe(true);
   });
 });
 

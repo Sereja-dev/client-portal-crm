@@ -22,15 +22,12 @@ export type InvoiceEmailFailureBucket = InvoiceEmailFailureBucketType;
  * aggregate page the manual runbook's own §9 named as the correct
  * eventual surface. The actual aggregate logic lives in
  * `src/lib/observability/failure-monitoring.ts`'s
- * `computeFailureMonitoringCounts()` — deliberately outside this
- * directory, since that function is also reused by
- * `/api/cron/failure-monitoring-alert` (gated by `requireCronAuth()`/
- * `CRON_SECRET`, which has no Platform Admin session to provide).
- * Keeping it out of `src/lib/platform-admin/queries/` preserves
- * `check-platform-admin-security.mjs`'s own invariant that every
- * exported async callable under this directory is guarded, with no
- * exception needed for a function that is intentionally reachable a
- * different, already-authorized way.
+ * `computeFailureMonitoringCounts()` — kept outside this directory so
+ * it can be reused cleanly by this module's own `getFailureMonitoringSummary()`
+ * below AND by `src/lib/platform-admin/queries/failure-alert-status.ts`'s
+ * `getFailureAlertStatus()` (the Platform Admin header's own failure
+ * indicator), without either re-deriving the same aggregate logic. Each
+ * caller guards itself independently, the same way, below.
  *
  * `getFailureMonitoringSummary()` below is this module's own
  * Platform-Admin-gated entry point — same enforcement convention as

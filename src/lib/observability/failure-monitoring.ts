@@ -4,20 +4,21 @@ import { countManualReviewPending, countInconsistentClaimState } from "@/lib/inv
 
 /**
  * The read-only, aggregate-only, durable-failure counts behind both
- * `/platform-admin/observability` (Platform-Admin-gated — see
- * `src/lib/platform-admin/queries/failure-monitoring.ts`'s
- * `getFailureMonitoringSummary()`, which wraps `computeFailureMonitoringCounts()`
- * below with its own `requirePlatformAdmin()` check) and
- * `/api/cron/failure-monitoring-alert` (gated by `requireCronAuth()`/
- * `CRON_SECRET` instead). This module deliberately lives outside
- * `src/lib/platform-admin/` — `check-platform-admin-security.mjs`
- * requires every exported async callable under
- * `src/lib/platform-admin/queries/` to call `requirePlatformAdmin()` as
- * its first awaited statement, an invariant this function intentionally
- * does not satisfy, since its second caller has no Platform Admin
- * session to provide. Moving it here, rather than adding an exception
- * to that check, keeps that check's own guarantee exactly as strict as
- * before for everything that actually stays under that directory.
+ * `/platform-admin/observability` (`src/lib/platform-admin/queries/
+ * failure-monitoring.ts`'s `getFailureMonitoringSummary()`) and the
+ * Platform Admin header's own failure indicator
+ * (`src/lib/platform-admin/queries/failure-alert-status.ts`'s
+ * `getFailureAlertStatus()`) — each wraps `computeFailureMonitoringCounts()`
+ * below with its own `requirePlatformAdmin()` check, never a shared one.
+ * This module lives outside `src/lib/platform-admin/` purely to be
+ * reused cleanly by two separate guarded callers without either
+ * re-deriving the same aggregate logic — not because of any unguarded
+ * caller (an earlier email-alert cron route, `/api/cron/failure-
+ * monitoring-alert`, was the original reason this function needed to
+ * stay reachable without a Platform Admin session; that route was
+ * removed once its purpose moved to the in-app indicator instead, but
+ * this function's own location was kept, since the DRY-reuse reason
+ * for it stands on its own).
  *
  * Exactly the same four queries docs/production-observability-runbook.md
  * §6 documents as manual SQL (§9 names this the automated equivalent).
