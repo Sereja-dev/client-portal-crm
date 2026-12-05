@@ -722,27 +722,38 @@ account's existing workspace.
   category Google's formal verification process doesn't cover. Neither
   of these is a statement about branding verification, which is tracked
   separately below.
-- **Brand verification is confirmed complete, as of 2026-12-05.** After
-  the 24-hour post-domain-verification wait elapsed, retrying on the
-  Branding page and clicking "Publish branding" produced: "Your branding
-  has been verified and is being shown to users." — Google's own exact
-  wording, not an inference.
+- **Brand verification is confirmed complete, as of 2026-12-05.** Domain
+  ownership for `aqenra.com` had already been confirmed in Google Search
+  Console (recorded above, 2026-12-04). After the resulting 24-hour wait
+  elapsed, retrying on the Branding page and clicking "Publish branding"
+  produced: "Your branding has been verified and is being shown to
+  users." — Google's own exact wording, observed directly on that page,
+  not an inference.
   **Which Google Cloud project this applies to was independently
   cross-checked, not assumed from its name:** the project is named
   "Aqenra Google Login Test" in Google Cloud Console — a name that on
   its own would suggest a test/throwaway project, not Production's real
-  one. Confirmed otherwise by comparing OAuth client IDs: a direct,
-  unauthenticated request to
+  one. Confirmed otherwise by comparing OAuth client IDs from two
+  independent sides: a direct, unauthenticated request to
   `https://mnsdhonxtameadziqvhq.supabase.co/auth/v1/authorize?provider=google`
   (the exact endpoint a real sign-in redirects through) returned a
   Google redirect containing
-  `client_id=31642387589-rekr8ohnkrsj88a4b9pja4fsr7pvqjqa.apps.googleusercontent.com`
-  and `scope=email+profile` — the same client ID shown under "Clients"
-  in the "Aqenra Google Login Test" project, confirmed by direct
-  comparison. That same request independently re-confirms the scope
-  finding above (still only `email`/`profile`, nothing added). So despite
-  its name, this project is the one actually backing Production's Google
+  `client_id=31642387589-rekr8ohnkrsj88a4b9pja4fsr7pvqjqa.apps.googleusercontent.com`,
+  and this was confirmed to exactly match the Client ID shown under
+  "Clients" in the "Aqenra Google Login Test" project. So despite its
+  name, this project is the one actually backing Production's Google
   sign-in, and this branding verification applies to the real thing.
+  That same authorization request also showed `scope=email+profile` —
+  confirming what scopes the real, live authorization request actually
+  asks for, which is consistent with, but a narrower and different
+  observation than, Google Cloud Console's own scope-verification-status
+  reporting above (that Console page itself was not re-checked in this
+  round). Similarly, the OAuth client's **publishing status** above
+  ("In production") was not freshly re-checked in this round either — it
+  remains the prior observation, not something this round re-confirmed,
+  and a working login is not evidence of it one way or the other (a
+  client outside "In production" can still work for a limited audience
+  of test users).
 
 **Still open, stated precisely so it is never overclaimed:**
 - **The brand-new-identity onboarding flow
