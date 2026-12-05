@@ -479,15 +479,22 @@ exactly one command — `npm run prisma:prod:status` — and nothing else.
 
 **Everything below is manual, on-demand, point-in-time.** Nothing
 currently runs automatically — each backup described here was taken by
-an operator running a script, once. A reviewed, not-yet-enabled design
-for making this recurring and continuously monitored exists at
-`docs/backup-automation-design.md` — including empirically-tested
-findings on exactly what database privileges a backup role would
-actually need (more than a plain read-only role, for reasons documented
-there), the real behavior of Storage credentials, consistency, git-based
-retention, monitoring, and restore verification. Nothing in that design
-has been enabled: no schedule, no new Production role or secret, no
-automated run.
+an operator running a script, once, using Production-admin-equivalent
+access only in that human-supervised, immediately-bounded way.
+`docs/backup-automation-design.md` investigates whether this can be
+automated without handing an unattended job that same admin-equivalent
+access — a hard constraint the project owner set explicitly. Its
+conclusion: no option exists that is both unattended and genuinely
+narrower in privilege for a full database backup (a narrow,
+replication-based role works only for ongoing changes, not the existing
+auth/storage baseline), and no automatable option at all exists for
+actual Storage file bytes. Supabase's own Daily Backups (Pro plan and
+above; this project is currently on Free) would cover the database side
+with no new credential at all, but never covers Storage bytes either.
+Monitoring and restore-verification tooling were still built and tested,
+since neither needs a database or Storage credential. Nothing has been
+enabled: no schedule, no new Production role or secret, no automated
+run.
 
 **What exists today.** `scripts/production-backup/backup-production-db.sh`
 takes a manual, on-demand backup of the Production Postgres database. It

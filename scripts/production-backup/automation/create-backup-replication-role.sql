@@ -1,0 +1,96 @@
+-- Reference only — NOT executed by any script in this repository, and
+-- NOT run against Production as part of preparing this change. Creating
+-- a Production role is a Production change requiring its own explicit
+-- approval.
+--
+-- This is the genuinely narrow alternative found after rejecting a
+-- supabase-db-dump-based role (see docs/backup-automation-design.md's
+-- "Database backups and privileges" section): a role with ONLY the
+-- Postgres REPLICATION attribute plus explicit, per-table SELECT grants
+-- — no pg_read_all_data, no membership in "postgres" or any other admin
+-- role, no BYPASSRLS. Confirmed empirically (not assumed) against a
+-- disposable local instance:
+--   - Cannot SET ROLE to postgres or any other role (denied).
+--   - Cannot DELETE, UPDATE, or CREATE anything, including on a table it
+--     has SELECT on (DELETE FROM "Organization" — denied, despite a
+--     SELECT grant on that exact table).
+--   - Cannot SELECT any table it was not explicitly granted (SELECT
+--     FROM "User" — denied, despite pg_read_all_data-equivalent access
+--     existing on other tables).
+--   - Its ONLY meaningful capability beyond that is: create a logical
+--     replication slot and stream committed row CHANGES (via
+--     pg_recvlogical or a subscription) for tables added to a
+--     publication it was granted SELECT on — confirmed directly: a
+--     fresh INSERT into the RLS-enabled, BYPASSRLS-free auth.users
+--     table streamed correctly to this role, which an ordinary SELECT
+--     from the same role could not see.
+--
+-- THE REAL LIMITATION, also confirmed empirically, not assumed: this
+-- only works for CHANGES from the moment a replication slot exists
+-- forward. The one-time INITIAL snapshot/copy a subscription performs
+-- when it first starts uses an ordinary SELECT/COPY internally, which
+-- IS subject to Row Level Security — confirmed directly: a pre-existing
+-- storage.buckets row (RLS-enabled, no permissive policy) did NOT
+-- appear after a fresh subscription's initial sync "finished"
+-- successfully, while a pre-existing "Organization" row (not
+-- RLS-enabled) DID sync correctly through the exact same role under
+-- the exact same mechanism.
+--
+-- Practical consequence: this role can safely run unattended, forever,
+-- to capture NEW auth/storage activity going forward — but it cannot
+-- retrieve the EXISTING baseline of auth/storage data that predates
+-- when its replication slot was created. Establishing that baseline
+-- still needs a one-time, human-supervised step with broader (BYPASSRLS
+-- or admin-equivalent) access — the same kind of one-off, approved,
+-- immediately-revoked access already used for the Storage export this
+-- project performed once — not an unattended automation credential.
+--
+-- This file is not wired into any workflow. Building a real backup
+-- system around continuous replication (a maintained standby database,
+-- translating the WAL stream back into something restorable, handling
+-- the one-time baseline bootstrap) is a materially larger undertaking
+-- than anything else in this change, and is not implemented here — see
+-- the design doc for why it is documented as a possible future
+-- direction rather than built now.
+
+CREATE ROLE "backup_replication_readonly" WITH LOGIN PASSWORD '<generate-a-strong-random-password>' REPLICATION;
+
+GRANT USAGE ON SCHEMA public TO "backup_replication_readonly";
+GRANT USAGE ON SCHEMA auth TO "backup_replication_readonly";
+GRANT USAGE ON SCHEMA storage TO "backup_replication_readonly";
+
+-- Explicit, per-table SELECT — deliberately not pg_read_all_data. Add a
+-- line per table that genuinely needs to be captured going forward;
+-- granting on auth/storage tables requires running the GRANT as the
+-- owning role (supabase_auth_admin / supabase_storage_admin
+-- respectively), as a true superuser (supabase_admin) — confirmed: the
+-- "postgres" role in this project is NOT a true superuser and cannot
+-- perform this grant on roles it doesn't own.
+--
+-- Example (extend to every table that should be captured):
+--   GRANT SELECT ON "Organization", "User", "Membership" TO "backup_replication_readonly";
+--   -- as supabase_admin:
+--   BEGIN;
+--   SET ROLE supabase_auth_admin;
+--   GRANT SELECT ON auth.users TO "backup_replication_readonly";
+--   RESET ROLE;
+--   SET ROLE supabase_storage_admin;
+--   GRANT SELECT ON storage.objects, storage.buckets TO "backup_replication_readonly";
+--   RESET ROLE;
+--   COMMIT;
+
+-- A publication must exist for whatever tables should be captured —
+-- creating one is itself a privileged action (table ownership or
+-- superuser), performed once as part of this same approved setup, not
+-- by the automation role:
+--   CREATE PUBLICATION backup_pub FOR TABLE "Organization", "User", "Membership", auth.users, storage.objects, storage.buckets;
+
+-- Sanity checks to run immediately after creating this role (safe,
+-- read-only, run as part of the same approved change):
+--   Confirm it cannot escalate:
+--     SET ROLE backup_replication_readonly; -- as this role's own session
+--     SET ROLE postgres; -- must fail
+--     DELETE FROM "Organization" LIMIT 1; -- must fail even with SELECT granted
+--   Confirm it can create a slot and would stream NEW changes (does not
+--   prove it can see EXISTING rows — it cannot, see above):
+--     pg_recvlogical -d <conn-string-as-this-role> --slot smoke_test --create-slot -P pgoutput
