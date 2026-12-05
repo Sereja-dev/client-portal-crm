@@ -722,15 +722,40 @@ account's existing workspace.
   category Google's formal verification process doesn't cover. Neither
   of these is a statement about branding verification, which is tracked
   separately below.
+- **Brand verification is confirmed complete, as of 2026-12-05.** Domain
+  ownership for `aqenra.com` had already been confirmed in Google Search
+  Console (recorded above, 2026-12-04). After the resulting 24-hour wait
+  elapsed, retrying on the Branding page and clicking "Publish branding"
+  produced: "Your branding has been verified and is being shown to
+  users." — Google's own exact wording, observed directly on that page,
+  not an inference.
+  **Which Google Cloud project this applies to was independently
+  cross-checked, not assumed from its name:** the project is named
+  "Aqenra Google Login Test" in Google Cloud Console — a name that on
+  its own would suggest a test/throwaway project, not Production's real
+  one. Confirmed otherwise by comparing OAuth client IDs from two
+  independent sides: a direct, unauthenticated request to
+  `https://mnsdhonxtameadziqvhq.supabase.co/auth/v1/authorize?provider=google`
+  (the exact endpoint a real sign-in redirects through) returned a
+  Google redirect containing
+  `client_id=31642387589-rekr8ohnkrsj88a4b9pja4fsr7pvqjqa.apps.googleusercontent.com`,
+  and this was confirmed to exactly match the Client ID shown under
+  "Clients" in the "Aqenra Google Login Test" project. So despite its
+  name, this project is the one actually backing Production's Google
+  sign-in, and this branding verification applies to the real thing.
+  That same authorization request also showed `scope=email+profile` —
+  confirming what scopes the real, live authorization request actually
+  asks for, which is consistent with, but a narrower and different
+  observation than, Google Cloud Console's own scope-verification-status
+  reporting above (that Console page itself was not re-checked in this
+  round). Similarly, the OAuth client's **publishing status** above
+  ("In production") was not freshly re-checked in this round either — it
+  remains the prior observation, not something this round re-confirmed,
+  and a working login is not evidence of it one way or the other (a
+  client outside "In production" can still work for a limited audience
+  of test users).
 
 **Still open, stated precisely so it is never overclaimed:**
-- **Brand verification is mid-flight, not done.** Domain ownership for
-  `aqenra.com` was verified 2026-12-04 ~10:24 Bangkok time; Google
-  requires waiting 24 hours before the branding/logo check can be
-  retried (earliest retry: 2026-12-05, ~10:24 Bangkok time). Whether the
-  consent screen actually renders the intended Aqenra branding (versus a
-  generic icon) for a user outside the existing test-user list is
-  unconfirmed until that retry succeeds.
 - **The brand-new-identity onboarding flow
   (`/signup/complete`, the marker-based completion screen) has not been
   exercised end to end with a genuinely new Google identity in a real
