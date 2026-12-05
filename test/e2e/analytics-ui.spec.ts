@@ -64,7 +64,6 @@ test.describe("OWNER", () => {
     await expect(page.getByRole("heading", { name: "Activity", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Completion" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Growth" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Status" })).toBeVisible();
 
     // orgA's seeded fixtures include a real Client/Project/Task/Invoice —
     // the Overview grid must render, not the empty state.
@@ -90,7 +89,6 @@ test.describe("OWNER", () => {
 
     const orgActivitySection = page.locator("section", { has: page.getByRole("heading", { name: "Organization activity" }) });
     await expect(orgActivitySection.getByRole("progressbar", { name: "Onboarding progress" })).toBeVisible();
-    await expect(orgActivitySection.getByText("Subscription events")).toBeVisible();
   });
 
   test("Stage 3: charts have an accessible name via role=img + aria-label, never relying on color alone", async ({ page }) => {
@@ -352,7 +350,7 @@ test.describe("OWNER", () => {
     });
   });
 
-  test("Status section never exposes a raw internal enum value or a provider/organization id as visible text", async ({ page }) => {
+  test("never exposes a provider/organization id as visible text", async ({ page }) => {
     await page.goto("/analytics");
 
     // Scoped to visible text content, not the raw document — the RSC
@@ -360,18 +358,36 @@ test.describe("OWNER", () => {
     // id elsewhere on every dashboard page (e.g. for the search widget),
     // which is normal Next.js infrastructure, not something Analytics
     // itself renders. What matters is that no *visible* text anywhere on
-    // the page shows a provider id, and that the Status section
-    // specifically never shows a raw enum value.
+    // the page shows a provider id or this organization's own raw id.
     const bodyText = await page.locator("body").innerText();
     expect(bodyText).not.toMatch(/mock_cus_|mock_sub_|providerCustomerId|providerSubscriptionId/);
     expect(bodyText).not.toContain(fixtures.orgA.id);
+  });
 
-    // formatStatusLabel/getPlan always produce Title Case ("Legacy",
-    // "Active", "Trialing") — the raw, all-caps Prisma enum value
-    // ("LEGACY", "TRIALING", ...) must never appear as visible text.
-    for (const rawEnumValue of ["LEGACY", "TRIALING", "PAST_DUE", "CANCELED", "INCOMPLETE", "UNPAID", "TRIAL", "STARTER", "PRO"]) {
-      expect(bodyText).not.toContain(rawEnumValue);
-    }
+  test("never shows the removed internal subscription-processing items: no Status section, no Subscription events block, no Trial plan label", async ({ page }) => {
+    await page.goto("/analytics");
+
+    // The whole "Status" section (Plan, Subscription status badge,
+    // duplicated Onboarding progress) was removed from this
+    // customer-facing page — Plan was the one place the literal word
+    // "Trial" could appear here (plans.ts's TRIAL plan key has
+    // displayName "Trial").
+    await expect(page.getByRole("heading", { name: "Status" })).toHaveCount(0);
+
+    // The "Subscription events" block (aggregate processed-webhook
+    // count, captioned "Processed status transitions, all time.") was
+    // removed from Organization activity — it never belonged on a
+    // customer-facing page.
+    const orgActivitySection = page.locator("section", { has: page.getByRole("heading", { name: "Organization activity" }) });
+    await expect(orgActivitySection.getByText("Subscription events")).toHaveCount(0);
+    await expect(orgActivitySection.getByText("Processed status transitions")).toHaveCount(0);
+
+    const bodyText = await page.locator("body").innerText();
+    expect(bodyText).not.toContain("Processed status transitions");
+    // Scoped to a whole-word match — "Trial" must never appear as its
+    // own word (the former Plan row's value); this does not forbid an
+    // unrelated word that merely contains the substring.
+    expect(bodyText).not.toMatch(/\bTrial\b/);
   });
 
   test("range selector navigates via URL search params, never a cookie, and the selection survives a reload", async ({ page, context }) => {
@@ -456,7 +472,7 @@ test.describe("Accessibility", () => {
   test("every section is a labeled landmark reachable by heading structure", async ({ page }) => {
     await page.goto("/analytics");
     await expect(page.getByRole("heading", { level: 1, name: "Analytics" })).toBeVisible();
-    for (const name of ["Completion", "Growth", "Status", "Period comparison"]) {
+    for (const name of ["Completion", "Growth", "Period comparison"]) {
       await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
     }
     await expect(page.getByRole("heading", { level: 2, name: "Overview", exact: true })).toBeVisible();
@@ -608,16 +624,16 @@ test.describe("Regression: Analytics health after unrelated layout changes (PR #
     }
   });
 
-  test("Billing/Onboarding integration: the Status section shows a real plan name, subscription status badge, and onboarding percent", async ({ page }) => {
+  test("Onboarding integration: Organization activity shows a real onboarding percent, with no Status section left to duplicate it", async ({ page }) => {
     await page.goto("/analytics");
-    const statusSection = page.locator("section", { has: page.getByRole("heading", { name: "Status", exact: true }) });
-    await expect(statusSection).toBeVisible();
-    // fixtures.orgA has no seeded Subscription row — access-mode.ts's own
-    // documented "missing row = LEGACY, full access" fallback — so this
-    // also proves that fallback still renders a real plan name, not a
-    // crash or a blank value.
-    await expect(statusSection.getByText("Legacy (pre-billing)")).toBeVisible();
-    await expect(statusSection.getByText(/^\d+%$/)).toBeVisible();
+    // Onboarding progress used to also be duplicated as a plain
+    // percentage in the now-removed Status section; it still renders
+    // correctly in its one remaining place, Organization activity's own
+    // progress bar (which already shows the percent as visible text,
+    // not only via aria attributes).
+    const orgActivitySection = page.locator("section", { has: page.getByRole("heading", { name: "Organization activity" }) });
+    await expect(orgActivitySection.getByText(/^\d+%$/)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Status" })).toHaveCount(0);
   });
 
   test("no cross-organization leakage: Org B's client/org data never appears on Org A's Analytics page", async ({ page }) => {

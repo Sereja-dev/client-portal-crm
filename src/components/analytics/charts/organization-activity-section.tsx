@@ -5,8 +5,7 @@ import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 
 /**
  * Analytics Stage 3 ("Organization activity: Activity events; onboarding
- * progress; subscription status transitions — aggregate only"). Three
- * distinct signals in one section:
+ * progress"). Two distinct signals in one section:
  *
  * - Activity events — a real chart (GrowthLineChart), same component
  *   every other single-series chart on this page uses.
@@ -18,11 +17,14 @@ import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
  *   (never onboarded, or pre-Onboarding-stage) still renders a real,
  *   correct 0%-or-higher bar — `getOrganizationOnboardingProgress()`
  *   already has no error path for that case.
- * - Subscription status transitions — a single aggregate number
- *   (`subscriptionEventCount`), deliberately NOT a chart: the task's own
- *   "aggregate only" instruction, and queries/billing-metrics.ts's own
- *   `getSubscriptionEventCount` never reads anything about an individual
- *   event.
+ *
+ * A third signal — an aggregate count of processed billing webhook
+ * events — previously rendered here alongside Onboarding progress in a
+ * two-column grid. Removed from this customer-facing page: it was
+ * internal subscription-processing information, not something a
+ * customer needs about their own business. Onboarding progress now
+ * renders alone, full width, rather than in a now-pointless one-item
+ * grid.
  *
  * Design System Batch 4 — OnboardingProgressBar is deliberately NOT
  * migrated here: it's shared with OnboardingCard (src/components/
@@ -33,11 +35,9 @@ import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 export function OrganizationActivitySection({
   activityEventsSeries,
   onboarding,
-  subscriptionEventCount,
 }: {
   activityEventsSeries: ChartSeries;
   onboarding: OnboardingMetrics;
-  subscriptionEventCount: number;
 }) {
   return (
     <section aria-labelledby="analytics-org-activity-heading" className={`p-5 ${CARD_SURFACE_CLASSES}`}>
@@ -52,24 +52,16 @@ export function OrganizationActivitySection({
         </div>
       </div>
 
-      <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
-        <div>
-          <p className="text-text-primary text-sm font-medium">Onboarding progress</p>
-          <div className="mt-2">
-            {/* OnboardingProgressBar: deliberately left raw-light — see this
-                file's own doc comment. */}
-            <OnboardingProgressBar
-              completedCount={onboarding.completedCount}
-              totalCount={onboarding.totalCount}
-              percent={onboarding.percent}
-            />
-          </div>
-        </div>
-
-        <div>
-          <p className="text-text-primary text-sm font-medium">Subscription events</p>
-          <p className="text-text-primary mt-2 text-2xl font-semibold tracking-tight">{subscriptionEventCount}</p>
-          <p className="text-text-muted mt-1 text-xs">Processed status transitions, all time.</p>
+      <div className="mt-6">
+        <p className="text-text-primary text-sm font-medium">Onboarding progress</p>
+        <div className="mt-2">
+          {/* OnboardingProgressBar: deliberately left raw-light — see this
+              file's own doc comment. */}
+          <OnboardingProgressBar
+            completedCount={onboarding.completedCount}
+            totalCount={onboarding.totalCount}
+            percent={onboarding.percent}
+          />
         </div>
       </div>
     </section>

@@ -2,8 +2,6 @@ import { getCurrentMembership } from "@/lib/current-user";
 import { getOrganizationAnalytics } from "@/lib/analytics/services/analytics-service";
 import { AnalyticsAccessError } from "@/lib/analytics/authorization";
 import { parseTimeRangeParam } from "@/lib/analytics/constants";
-import { getPlan } from "@/lib/billing/plans";
-import { StatusBadge } from "@/components/ui/status-badge";
 import { AnalyticsHeader } from "@/components/analytics/analytics-header";
 import { AnalyticsGrid } from "@/components/analytics/analytics-grid";
 import { AnalyticsEmptyState } from "@/components/analytics/analytics-empty-state";
@@ -66,8 +64,6 @@ export default async function AnalyticsPage({
     data.organization.totalTasks === 0 &&
     data.organization.totalInvoices === 0 &&
     data.organization.totalAttachments === 0;
-
-  const plan = getPlan(data.billing.planKey);
 
   // Pure reshaping of already-fetched series (no new query, no
   // aggregation) — sparklines only need one number per bucket, not the
@@ -163,23 +159,12 @@ export default async function AnalyticsPage({
         <OrganizationActivitySection
           activityEventsSeries={data.charts.activityEventsSeries}
           onboarding={data.onboarding}
-          subscriptionEventCount={data.billing.subscriptionEventCount}
         />
 
         <PortalAnalyticsSection
           portal={data.portal}
           portalUserGrowthSeries={data.charts.portalUserGrowthSeries}
           portalInvitationSeries={data.charts.portalInvitationSeries}
-        />
-
-        <AnalyticsGrid
-          id="analytics-status"
-          title="Status"
-          metrics={[
-            { label: "Plan", value: plan.displayName },
-            { label: "Subscription status", value: <StatusBadge status={data.billing.subscriptionStatus} /> },
-            { label: "Onboarding progress", value: `${data.onboarding.percent}%` },
-          ]}
         />
       </div>
     </div>
