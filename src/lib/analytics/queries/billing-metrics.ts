@@ -1,5 +1,5 @@
 import { getOrganizationEntitlements } from "@/lib/billing/entitlements";
-import type { BillingMetrics, PrismaClientOrTx, TimeRangeBounds } from "../types";
+import type { BillingMetrics, PrismaClientOrTx } from "../types";
 
 /**
  * Analytics Stage 1 (docs/analytics-architecture.md §5.5). Deliberately a
@@ -11,36 +11,9 @@ import type { BillingMetrics, PrismaClientOrTx, TimeRangeBounds } from "../types
  * touches Prisma directly.
  */
 export async function getBillingMetrics(client: PrismaClientOrTx, organizationId: string, now: Date): Promise<BillingMetrics> {
-  const [entitlements, subscriptionEventCount] = await Promise.all([
-    getOrganizationEntitlements(organizationId, { client, now }),
-    getSubscriptionEventCount(client, organizationId, { start: null, end: now }),
-  ]);
+  const entitlements = await getOrganizationEntitlements(organizationId, { client, now });
   return {
     planKey: entitlements.planKey,
     subscriptionStatus: entitlements.subscriptionStatus,
-    subscriptionEventCount,
   };
-}
-
-/**
- * Analytics Stage 3 ("subscription status transitions — aggregate only").
- * A single `count` against `WebhookEvent.processingStatus` — never the
- * event rows themselves, never `eventType`/`providerEventId`/any other
- * column, and never a per-event timeline. This is the one place Analytics
- * touches `WebhookEvent` at all; it never reads or renders anything about
- * an individual event, only how many successfully-processed ones exist
- * for this organization in the given window.
- */
-export async function getSubscriptionEventCount(
-  client: PrismaClientOrTx,
-  organizationId: string,
-  bounds: TimeRangeBounds,
-): Promise<number> {
-  return client.webhookEvent.count({
-    where: {
-      organizationId,
-      processingStatus: "PROCESSED",
-      ...(bounds.start ? { createdAt: { gte: bounds.start, lte: bounds.end } } : { createdAt: { lte: bounds.end } }),
-    },
-  });
 }

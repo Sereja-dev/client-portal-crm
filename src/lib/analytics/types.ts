@@ -96,15 +96,6 @@ export type GrowthMetrics = {
 export type BillingMetrics = {
   planKey: PlanKey;
   subscriptionStatus: SubscriptionStatus | "LEGACY";
-  /**
-   * Analytics Stage 3 ("subscription status transitions — aggregate
-   * only"). The count of successfully-processed WebhookEvent rows for
-   * this organization, all-time — never the events themselves, never
-   * `eventType`/`providerEventId`/any other column, and never a
-   * per-event timeline (see queries/billing-metrics.ts's own
-   * `getSubscriptionEventCount`).
-   */
-  subscriptionEventCount: number;
 };
 
 /**

@@ -118,11 +118,6 @@ describe("getOrganizationAnalytics", () => {
     expect(weekly.charts.clientGrowthSeries.unit).toBe("week");
   });
 
-  it("Stage 3: subscriptionEventCount is a real, present number (0 for an org with no WebhookEvent rows)", async () => {
-    const snapshot = await getOrganizationAnalytics(org.org.id, "OWNER", "last30Days", NOW);
-    expect(snapshot.billing.subscriptionEventCount).toBe(0);
-  });
-
   it("Stage 4: portal metrics and portal chart series are present, adaptive, and never leak PII", async () => {
     const snapshot = await getOrganizationAnalytics(org.org.id, "OWNER", "last7Days", NOW);
 
@@ -215,7 +210,6 @@ describe("getOrganizationAnalytics — Stage 3 empty-state scenarios", () => {
     expect(snapshot.onboarding.percent).toBeGreaterThanOrEqual(0);
     // No Subscription row — legacy fallback, not an error.
     expect(snapshot.billing.planKey).toBe("LEGACY");
-    expect(snapshot.billing.subscriptionEventCount).toBe(0);
 
     await prisma.organization.delete({ where: { id: emptyOrg.id } });
     await prisma.user.delete({ where: { id: owner.id } });

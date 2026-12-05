@@ -145,13 +145,20 @@ never a second fetch.
 
 `planKey` / `subscriptionStatus` — a **read-only pass-through** of
 `src/lib/billing/entitlements.ts`'s own `getOrganizationEntitlements()`.
-`subscriptionEventCount` (Stage 3) — a single `count` of
-`WebhookEvent` rows with `processingStatus: "PROCESSED"` for this
-organization; never the events themselves, never `eventType`/
-`providerEventId`/any other column, and never a per-event timeline (the
-task's own "subscription status transitions — aggregate only"
-instruction). This is the only query file that reaches into another
-domain's module (Billing) — every other query touches Prisma directly.
+This is the only query file that reaches into another domain's module
+(Billing) — every other query touches Prisma directly. Neither field is
+currently rendered by the customer-facing Analytics page (removed along
+with the "Status" section — internal subscription-processing
+information, not something a customer needs about their own business);
+the query itself is kept, since its correctness is independently worth
+guarding at the service level (test/integration/analytics/service.test.ts)
+regardless of what any one page currently displays.
+
+A previous `subscriptionEventCount` field (an aggregate `count` of
+processed `WebhookEvent` rows, rendered as "Subscription events") was
+removed for the same reason, along with the dedicated query that
+produced it (`getSubscriptionEventCount` — it was the only place
+Analytics ever touched `WebhookEvent` at all).
 
 ### 5.6 Onboarding metrics
 
