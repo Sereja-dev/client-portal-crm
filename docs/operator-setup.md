@@ -722,15 +722,29 @@ account's existing workspace.
   category Google's formal verification process doesn't cover. Neither
   of these is a statement about branding verification, which is tracked
   separately below.
+- **Brand verification is confirmed complete, as of 2026-12-05.** After
+  the 24-hour post-domain-verification wait elapsed, retrying on the
+  Branding page and clicking "Publish branding" produced: "Your branding
+  has been verified and is being shown to users." — Google's own exact
+  wording, not an inference.
+  **Which Google Cloud project this applies to was independently
+  cross-checked, not assumed from its name:** the project is named
+  "Aqenra Google Login Test" in Google Cloud Console — a name that on
+  its own would suggest a test/throwaway project, not Production's real
+  one. Confirmed otherwise by comparing OAuth client IDs: a direct,
+  unauthenticated request to
+  `https://mnsdhonxtameadziqvhq.supabase.co/auth/v1/authorize?provider=google`
+  (the exact endpoint a real sign-in redirects through) returned a
+  Google redirect containing
+  `client_id=31642387589-rekr8ohnkrsj88a4b9pja4fsr7pvqjqa.apps.googleusercontent.com`
+  and `scope=email+profile` — the same client ID shown under "Clients"
+  in the "Aqenra Google Login Test" project, confirmed by direct
+  comparison. That same request independently re-confirms the scope
+  finding above (still only `email`/`profile`, nothing added). So despite
+  its name, this project is the one actually backing Production's Google
+  sign-in, and this branding verification applies to the real thing.
 
 **Still open, stated precisely so it is never overclaimed:**
-- **Brand verification is mid-flight, not done.** Domain ownership for
-  `aqenra.com` was verified 2026-12-04 ~10:24 Bangkok time; Google
-  requires waiting 24 hours before the branding/logo check can be
-  retried (earliest retry: 2026-12-05, ~10:24 Bangkok time). Whether the
-  consent screen actually renders the intended Aqenra branding (versus a
-  generic icon) for a user outside the existing test-user list is
-  unconfirmed until that retry succeeds.
 - **The brand-new-identity onboarding flow
   (`/signup/complete`, the marker-based completion screen) has not been
   exercised end to end with a genuinely new Google identity in a real
