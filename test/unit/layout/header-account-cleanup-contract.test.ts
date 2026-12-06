@@ -2,42 +2,49 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 /**
- * Sidebar Account Menu V1 — source-contract proof that Header's own
- * identity/Sign-out is removed at `md` and up, while mobile (below `md`)
- * is byte-for-byte untouched. This is the single most safety-critical
- * assertion in this slice: Header is mobile's ONLY identity/Sign-out
- * surface today (confirmed by the read-only audit — no responsive-
- * hiding wrapper existed around it before this change), so regressing
- * this would silently strand mobile users with no way to sign out.
+ * Sidebar Account Menu V1 / Mobile Header Compacting — source-contract
+ * proof that Header's own identity/Sign-out is gone at every width, and
+ * that mobile's identity/Sign-out surface has been relocated to
+ * MobileNavigation's own More-drawer account section rather than simply
+ * dropped. This is the single most safety-critical assertion in both
+ * slices: regressing either half would silently strand some class of
+ * user (desktop in the first slice, mobile in this one) with no way to
+ * sign out.
  */
-const source = readFileSync("src/components/layout/header.tsx", "utf8");
+const headerSource = readFileSync("src/components/layout/header.tsx", "utf8");
+const mobileNavSource = readFileSync("src/components/layout/mobile-navigation.tsx", "utf8");
 
-describe("Header — desktop identity/Sign-out removed, mobile preserved", () => {
-  it("the email span is hidden only at md and up — never unconditionally hidden", () => {
-    const match = source.match(/<span className="([^"]*)" title=\{email\}>/);
-    expect(match, "expected to find the email span").not.toBeNull();
-    const className = match![1];
-    expect(className).toMatch(/\bmd:hidden\b/);
-    expect(className).not.toMatch(/(?<!md:)\bhidden\b/);
-  });
-
-  it("the Sign out form is hidden only at md and up — never unconditionally hidden", () => {
-    const match = source.match(/<form action=\{signOut\} className="([^"]*)">/);
-    expect(match, "expected to find the Sign out form").not.toBeNull();
-    const className = match![1];
-    expect(className).toMatch(/\bmd:hidden\b/);
-    expect(className).not.toMatch(/(?<!md:)\bhidden\b/);
-  });
-
-  it("signOut is still imported and used — the same Server Action, not removed, just scoped to mobile visually", () => {
-    expect(source).toMatch(/import\s*\{\s*signOut,/);
-    expect(source).toMatch(/action=\{signOut\}/);
+describe("Header — identity/Sign-out removed at every width", () => {
+  it("no email span and no Sign out form remain in Header, at any width", () => {
+    expect(headerSource).not.toMatch(/title=\{email\}/);
+    expect(headerSource).not.toMatch(/>\s*Sign out\s*</);
+    expect(headerSource).not.toMatch(/signOut/);
   });
 
   it("OrganizationSwitcher, GlobalSearch, AiAssistantTrigger, and NotificationBell are all still present, unconditionally", () => {
-    expect(source).toMatch(/<OrganizationSwitcher\b/);
-    expect(source).toMatch(/<GlobalSearch\b/);
-    expect(source).toMatch(/<AiAssistantTrigger\b/);
-    expect(source).toMatch(/<NotificationBell\b/);
+    expect(headerSource).toMatch(/<OrganizationSwitcher\b/);
+    expect(headerSource).toMatch(/<GlobalSearch\b/);
+    expect(headerSource).toMatch(/<AiAssistantTrigger\b/);
+    expect(headerSource).toMatch(/<NotificationBell\b/);
+  });
+
+  it("Header no longer declares an email prop — it has no remaining use for one", () => {
+    expect(headerSource).not.toMatch(/\bemail\s*:\s*string\b/);
+  });
+});
+
+describe("MobileNavigation — the relocated mobile identity/Sign-out surface", () => {
+  it("imports and calls the same signOut Server Action Header used to own", () => {
+    expect(mobileNavSource).toMatch(/import\s*\{\s*signOut\s*\}\s*from\s*"@\/app\/\(dashboard\)\/actions"/);
+    expect(mobileNavSource).toMatch(/action=\{signOut\}/);
+  });
+
+  it("renders the email inside the More drawer's own account section, never inside the top-level header area", () => {
+    expect(mobileNavSource).toMatch(/title=\{email\}/);
+  });
+
+  it("accepts name/email props, not resolved internally — no new query introduced by this component", () => {
+    expect(mobileNavSource).toMatch(/name\s*:\s*string/);
+    expect(mobileNavSource).toMatch(/email\s*:\s*string/);
   });
 });

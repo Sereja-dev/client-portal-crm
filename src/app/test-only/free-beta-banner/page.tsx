@@ -37,6 +37,21 @@ import { FreeBetaBanner } from "@/components/dashboard/free-beta-banner";
  * resolves its own independent dismissal state in a real browser, never
  * client input trusted for anything beyond a localStorage key scope on
  * a route that only exists under TEST_MODE in the first place.
+ *
+ * Container wrapper — Mobile Header Compacting line-count review: below
+ * `md`, Sidebar renders nothing (`hidden md:flex`, confirmed in
+ * sidebar.tsx), and `body` carries no horizontal padding of its own
+ * (src/app/layout.tsx) — so the ONE thing that actually narrows the
+ * banner's available width on the real Dashboard is
+ * (dashboard)/layout.tsx's own `<main className="flex-1 p-6"><div
+ * className="mx-auto max-w-7xl">` wrapper around `{children}`. That
+ * wrapper is reproduced here verbatim (not approximated) so a one-line-
+ * fit measurement taken on this route reflects the real Dashboard's
+ * actual available width, not an unconstrained full-viewport width this
+ * route previously gave the banner — the exact gap a prior review
+ * correctly flagged as unverified. Nothing else about the Dashboard
+ * (Header, Sidebar, the rest of the page's own content) affects this
+ * element's width, so nothing else needs reproducing here.
  */
 export const dynamic = "force-dynamic";
 
@@ -54,5 +69,11 @@ export default async function FreeBetaBannerTestOnlyPage({
   const { userId } = await searchParams;
   const resolvedUserId = typeof userId === "string" && userId.length > 0 ? userId : DEFAULT_TEST_USER_ID;
 
-  return <FreeBetaBanner userId={resolvedUserId} />;
+  return (
+    <main className="flex-1 p-6">
+      <div className="mx-auto max-w-7xl">
+        <FreeBetaBanner userId={resolvedUserId} />
+      </div>
+    </main>
+  );
 }

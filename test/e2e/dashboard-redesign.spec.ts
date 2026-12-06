@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page, type Locator } from "@playwright/test";
 import { seedE2EFixtures, cleanupTestData, dbQuery, type TestFixtures } from "./fixtures";
 import { injectTestSession } from "../support/e2e-session";
 
@@ -228,6 +228,38 @@ async function expectNoHorizontalOverflow(page: Page): Promise<void> {
 }
 
 /**
+ * Counts the number of distinct visual lines an element's rendered
+ * content occupies, via Range.getClientRects() over the element's full
+ * content. A display:none descendant (e.g. the free-beta-banner's
+ * hidden sibling span at a given width) contributes zero rects on its
+ * own — it has no layout box at all — so this never needs to pre-filter
+ * for visibility first; only what's actually rendered produces rects.
+ * Rects are grouped by their rounded `top` coordinate (2px tolerance for
+ * sub-pixel rounding) rather than counted directly, since a single
+ * visual line commonly produces more than one rect (one per inline
+ * child/text-node fragment), never exactly one rect per line. This is
+ * validated against a known-wrapped case (see the 320px test below) as a
+ * negative control before being trusted on a one-line claim — a
+ * technique that always reports "one line" regardless of real wrapping
+ * would be worse than no test at all.
+ */
+async function countVisualLines(locator: Locator): Promise<number> {
+  return locator.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+    const tops: number[] = [];
+    for (const r of rects) {
+      const top = Math.round(r.top);
+      if (!tops.some((t) => Math.abs(t - top) <= 2)) {
+        tops.push(top);
+      }
+    }
+    return tops.length;
+  });
+}
+
+/**
  * Free Public Beta — Welcome Banner. Two genuinely different test
  * surfaces, deliberately not conflated:
  *
@@ -378,12 +410,220 @@ test.describe("Free Public Beta — Welcome Banner", () => {
       await expect(page.getByText("Aqenra is in Public Beta")).toBeVisible();
     });
 
-    test("14: fits a 390px mobile viewport with no horizontal overflow, dismiss button still visible", async ({ page }) => {
+    test("14: fits a 390px mobile viewport with no horizontal overflow, dismiss button still visible, and only the short mobile copy is exposed", async ({
+      page,
+    }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto("/test-only/free-beta-banner?userId=mobile-check");
       await expect(page.getByText("Aqenra is in Public Beta")).toBeVisible();
+      // The approved short mobile sentence, checked against the one
+      // paragraph element's actual rendered text. Its full rendered
+      // sentence spans two sibling nodes (TITLE's span plus the
+      // mobile-only suffix span), so this reads innerText() directly
+      // rather than searching by exact text or using toHaveText():
+      // toHaveText() reads raw textContent, which (unlike rendered
+      // innerText) still includes the hidden desktop-body sibling's text
+      // even though it's display:none, so it would not reflect what's
+      // actually rendered here.
+      const paragraph = page.getByRole("status").locator("p");
+      await expect(paragraph).toBeVisible();
+      expect(await paragraph.innerText()).toBe("Aqenra is in Public Beta. Features may change.");
+      // The full desktop BODY sentence exists in the DOM (it's a sibling,
+      // not removed — see free-beta-banner.tsx) but must be `display:
+      // none` at this width, which Playwright's `toBeVisible()` already
+      // treats as not visible, and which also means it is not exposed to
+      // assistive technology here — the same mechanism this codebase
+      // already relies on for the support widget's narrow-viewport hide.
+      // Located by its own data-testid (not by text) so this assertion
+      // can never ambiguously resolve to more than one element.
+      await expect(page.getByTestId("free-beta-banner-desktop-body")).not.toBeVisible();
       await expect(page.getByRole("button", { name: "Dismiss beta notice" })).toBeVisible();
       await expectNoHorizontalOverflow(page);
+    });
+
+    // Mobile Header Compacting — the approved short mobile copy ("Aqenra
+    // is in Public Beta. Features may change.") is genuinely different
+    // wording from desktop's original TITLE + BODY, not just the same
+    // text at a smaller size.
+    //
+    // Line-count review finding: a prior version of this test asserted
+    // only paragraph.scrollHeight <= clientHeight, which proves "nothing
+    // is clipped," not "this is exactly one line" — two short-enough
+    // wrapped lines would also pass that check. countVisualLines() (see
+    // its own doc comment above) is a real line-count measurement
+    // instead, validated as a negative control against the 320px
+    // wrapped case in the "17:" test below.
+    //
+    // This also now measures against the TEST_MODE harness route's
+    // updated wrapper (see src/app/test-only/free-beta-banner/page.tsx's
+    // own doc comment) — <main className="flex-1 p-6"><div
+    // className="mx-auto max-w-7xl"> — the exact same container
+    // (dashboard)/layout.tsx wraps the real Dashboard's {children} in.
+    // That wrapper is the ONLY thing narrowing the banner's available
+    // width on the real Dashboard below `md` (Sidebar renders nothing
+    // there, and body has no horizontal padding of its own — confirmed
+    // by reading both files), so this reflects the real Dashboard's
+    // actual available width, not an unconstrained full-viewport one.
+    // This route is still used rather than literally navigating to
+    // /dashboard because FREE_BETA_MODE is not set anywhere in this
+    // repo's shared Playwright webServer.env, and changing that is out
+    // of this task's scope (see this file's own "Free Public Beta" describe
+    // block doc comment, and free-beta-banner/page.tsx's own, for why).
+    test("15: the short mobile message fits on a single real visual line at 390px inside the Dashboard's own content-width container, and desktop keeps the original, longer copy unchanged", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto("/test-only/free-beta-banner?userId=compact-check");
+      const paragraph = page.getByRole("status").locator("p");
+      // toHaveText() reads raw textContent, which (unlike rendered
+      // innerText) still includes the hidden desktop-body sibling's text
+      // even though it's display:none — so it's not a safe assertion
+      // here. innerText() instead returns what's actually rendered,
+      // which is what this check needs to prove.
+      await expect(paragraph).toBeVisible();
+      expect(await paragraph.innerText()).toBe("Aqenra is in Public Beta. Features may change.");
+
+      // The actual, defensible one-line-fit proof: exactly one distinct
+      // visual line, measured inside the real Dashboard content width.
+      expect(await countVisualLines(paragraph)).toBe(1);
+
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto("/test-only/free-beta-banner?userId=compact-check-desktop");
+      await expect(page.getByText("Aqenra is in Public Beta", { exact: false })).toBeVisible();
+      await expect(
+        page.getByText(
+          "Aqenra is currently in public beta. We're actively improving the platform, so some features may change or be updated. Thanks for being an early user!",
+          { exact: false },
+        ),
+      ).toBeVisible();
+      // The mobile-only suffix must not be exposed at desktop width.
+      // Located by its own data-testid (not by text) since its wording
+      // ("features may change") is itself a substring of BODY's own
+      // text ("...so some features may change or be updated...") —
+      // a text-based query here would ambiguously match both elements.
+      await expect(page.getByTestId("free-beta-banner-mobile-suffix")).not.toBeVisible();
+
+      // Desktop's own copy is now genuinely longer than mobile's (not
+      // just the same text at a smaller size), so comparing box heights
+      // between the two widths is no longer a meaningful check here —
+      // what actually matters is that desktop's own sizing wasn't
+      // accidentally shrunk too. Checked directly: its container's
+      // computed font-size/padding must still be the original sm:text-sm
+      // / sm:py-3 values, not the narrow text-xs / py-2 ones.
+      const desktopMetrics = await page.getByRole("status").evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { fontSize: style.fontSize, paddingTop: style.paddingTop };
+      });
+      expect(desktopMetrics.fontSize).toBe("14px");
+      expect(desktopMetrics.paddingTop).toBe("12px");
+    });
+
+    // This is also countVisualLines()'s own negative control against the
+    // real app: 390px (test 15, above) measures 1 line here; this width
+    // is measured to genuinely wrap onto 2 — confirmed by running both
+    // before finalizing this assertion, not assumed. A technique that
+    // reported "1 line" regardless of actual wrapping would pass test 15
+    // for the wrong reason; this proves it does not.
+    test("17: at a very narrow width, the short mobile message wraps safely onto a second real visual line instead of being clipped or causing horizontal overflow", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 700 });
+      await page.goto("/test-only/free-beta-banner?userId=very-narrow-check");
+      // The complete sentence is still present and visible even though it
+      // wraps at this narrower width — nothing is hidden, clipped, or
+      // dropped to force a single line.
+      const paragraph = page.getByRole("status").locator("p");
+      // toHaveText() reads raw textContent, which (unlike rendered
+      // innerText) still includes the hidden desktop-body sibling's text
+      // even though it's display:none — so it's not a safe assertion
+      // here. innerText() instead returns what's actually rendered,
+      // which is what this check needs to prove.
+      await expect(paragraph).toBeVisible();
+      expect(await paragraph.innerText()).toBe("Aqenra is in Public Beta. Features may change.");
+      await expect(page.getByRole("button", { name: "Dismiss beta notice" })).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+
+      // Confirms the wrap is real (2 lines), not merely "didn't overflow" —
+      // and doubles as this measurement technique's negative control,
+      // proving it can report something other than 1.
+      expect(await countVisualLines(paragraph)).toBe(2);
+
+      // The banner's own box must not internally overflow either (no
+      // clipped/cut-off text) — its rendered content never exceeds its
+      // own box's scrollable area.
+      const status = page.getByRole("status");
+      const overflow = await status.evaluate((el) => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight + 1);
+      expect(overflow).toBe(false);
+    });
+
+    // A second, fully synthetic negative/positive control for
+    // countVisualLines() itself, independent of the real FreeBetaBanner
+    // component or its actual breakpoint behavior — proves the technique
+    // can report both 1 and a clearly-wrapped count (here, several) on
+    // deliberately constructed elements, so test 15's "1" above is a
+    // real measurement, not an artifact of a technique that always
+    // reports 1 regardless of actual layout.
+    test("18: countVisualLines() sanity check — correctly distinguishes a genuinely single-line element from a genuinely wrapped one", async ({
+      page,
+    }) => {
+      await page.goto("/test-only/free-beta-banner?userId=line-count-sanity");
+      const result = await page.evaluate(() => {
+        function countLines(el: HTMLElement): number {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+          const tops: number[] = [];
+          for (const r of rects) {
+            const top = Math.round(r.top);
+            if (!tops.some((t) => Math.abs(t - top) <= 2)) tops.push(top);
+          }
+          return tops.length;
+        }
+        const wide = document.createElement("p");
+        wide.style.width = "600px";
+        wide.textContent = "Short text that fits on one line.";
+        document.body.appendChild(wide);
+        const wideLines = countLines(wide);
+        wide.remove();
+
+        const narrow = document.createElement("p");
+        narrow.style.width = "50px";
+        narrow.textContent = "This definitely wraps onto multiple lines because it is long.";
+        document.body.appendChild(narrow);
+        const narrowLines = countLines(narrow);
+        narrow.remove();
+
+        return { wideLines, narrowLines };
+      });
+      expect(result.wideLines).toBe(1);
+      expect(result.narrowLines).toBeGreaterThan(1);
+    });
+
+    // Larger-text scenario (item 6's "if the existing test infrastructure
+    // supports it"): this codebase has no established zoom/larger-text
+    // emulation convention anywhere in its E2E suite (confirmed by
+    // search — only page.emulateMedia for colorScheme/reducedMotion
+    // exists). Rather than inventing a new shared convention, this uses
+    // Playwright's own standard addStyleTag to bump the root font-size
+    // for this one test only, approximating a user's browser-level text-
+    // size preference (as opposed to this app's own in-product
+    // appearance/zoom settings, which are a separate, unrelated
+    // mechanism not exercised here).
+    test("19: at a larger browser text size, the mobile banner message still wraps safely with no clipping or horizontal overflow", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto("/test-only/free-beta-banner?userId=larger-text-check");
+      await page.addStyleTag({ content: "html { font-size: 200%; }" });
+      const paragraph = page.getByRole("status").locator("p");
+      await expect(paragraph).toBeVisible();
+      expect(await paragraph.innerText()).toBe("Aqenra is in Public Beta. Features may change.");
+      await expect(page.getByRole("button", { name: "Dismiss beta notice" })).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+
+      const status = page.getByRole("status");
+      const overflow = await status.evaluate((el) => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight + 1);
+      expect(overflow).toBe(false);
     });
   });
 });

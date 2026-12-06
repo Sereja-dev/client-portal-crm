@@ -41,6 +41,13 @@ function getServerSnapshot(): boolean {
 const TITLE = "Aqenra is in Public Beta";
 const BODY =
   "Aqenra is currently in public beta. We're actively improving the platform, so some features may change or be updated. Thanks for being an early user!";
+// Approved compact mobile copy — "Aqenra is in Public Beta. Features may
+// change." as a whole. TITLE above already renders that first sentence
+// unchanged, so only this trailing half is new; it never duplicates TITLE's
+// own text, which keeps every existing `getByText("Aqenra is in Public
+// Beta")` query (desktop and mobile) resolving to the one, same TITLE
+// span regardless of which sibling below is visible at the current width.
+const MOBILE_BODY = "Features may change.";
 
 /**
  * Free Public Beta — Welcome Banner. Rendered only by the Dashboard page
@@ -97,14 +104,36 @@ export function FreeBetaBanner({ userId }: { userId: string }) {
   return (
     <div
       role="status"
-      className="flex items-start justify-between gap-3 rounded-md border border-info bg-info-subtle px-4 py-3 text-sm text-info"
+      // Mobile Header Compacting: tighter padding/line-height/text size
+      // below `sm` (px-3 py-2 text-xs leading-snug vs. px-4 py-3 text-sm
+      // at sm and up), combined with the approved short mobile copy
+      // rendered below (see the <p> below), fits "Aqenra is in Public
+      // Beta. Features may change." on one line at common phone widths.
+      // Desktop keeps the original, longer TITLE/BODY copy unchanged.
+      className="flex items-start justify-between gap-3 rounded-md border border-info bg-info-subtle px-3 py-2 text-xs leading-snug text-info sm:px-4 sm:py-3 sm:text-sm sm:leading-normal"
     >
       <p>
         <span className="font-semibold">{TITLE}</span>
-        <span className="mx-1.5" aria-hidden="true">
-          ·
+        {/*
+          Approved compact mobile copy: below `sm`, the only additional
+          text is this short suffix, making the full rendered sentence
+          read "Aqenra is in Public Beta. Features may change." — no
+          separate, duplicated announcement, since TITLE above is shared
+          by both widths and only ONE of these two siblings is ever
+          `display`-visible (and so ever exposed to assistive technology)
+          at a given width; the other is plain `display: none`, the same
+          mechanism already relied on elsewhere in this codebase for an
+          identical hidden-at-one-width/visible-at-another split.
+        */}
+        <span data-testid="free-beta-banner-mobile-suffix" className="sm:hidden">
+          . {MOBILE_BODY}
         </span>
-        <span>{BODY}</span>
+        <span data-testid="free-beta-banner-desktop-body" className="hidden sm:inline">
+          <span className="mx-1.5" aria-hidden="true">
+            ·
+          </span>
+          <span>{BODY}</span>
+        </span>
       </p>
       <button
         type="button"
