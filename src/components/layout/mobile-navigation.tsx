@@ -3,7 +3,9 @@
 import { useId, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { MoreIcon, CloseIcon } from "@/components/ui/icons";
+import { signOut } from "@/app/(dashboard)/actions";
+import { MoreIcon, CloseIcon, SignOutIcon } from "@/components/ui/icons";
+import { Avatar } from "@/components/ui/avatar";
 import { buildSidebarGroups, isActive, type SidebarPermissionFlags } from "./sidebar";
 import {
   buildMobileBottomNavItems,
@@ -36,13 +38,28 @@ import {
  * Documents, Support, Insights, Team, Settings) render inside the "More"
  * drawer — see mobile-nav.ts for the exact derivation. No second,
  * hardcoded mobile route tree exists anywhere in this file.
+ *
+ * Mobile Header Compacting — the More drawer's own account section
+ * (bottom of its content, below the nav groups) is now mobile's identity/
+ * Sign-out surface, replacing Header's former mobile-only email span and
+ * Sign out form (both removed entirely — see header.tsx). `name`/`email`
+ * are the exact same already-resolved values (dashboard)/layout.tsx
+ * already threads to Sidebar's own desktop SidebarAccountMenu — no new
+ * query — and this section mirrors that component's content (identity
+ * row + the same signOut Server Action), just inline inside this drawer
+ * instead of a separate popover, since the drawer itself is already the
+ * equivalent affordance on mobile.
  */
 export function MobileNavigation({
   permissions,
   disablePrefetch = false,
+  name,
+  email,
 }: {
   permissions: SidebarPermissionFlags;
   disablePrefetch?: boolean;
+  name: string;
+  email: string;
 }) {
   const pathname = usePathname();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -218,6 +235,37 @@ export function MobileNavigation({
             );
           })}
         </nav>
+        {/*
+          Mobile Header Compacting — account section. A sibling of <nav>
+          rather than nested inside it (Sign out is an action, not a
+          navigation link, so it does not belong inside a nav landmark);
+          shrink-0 + border-t mirrors the drawer's own header div above,
+          keeping it pinned below the scrollable nav rather than
+          scrolling away with it. Content mirrors SidebarAccountMenu's
+          own identity row + Sign out button exactly (same Avatar, same
+          signOut Server Action, same destructive-action styling) — not
+          a new flow, the same one relocated for this surface.
+        */}
+        <div className="border-border-default shrink-0 border-t p-3">
+          <div className="flex items-center gap-2 px-1 pb-2">
+            <Avatar name={name} />
+            <span className="min-w-0 flex-1">
+              <span className="text-text-primary block truncate text-sm font-medium">{name}</span>
+              <span className="text-text-muted block truncate text-xs" title={email}>
+                {email}
+              </span>
+            </span>
+          </div>
+          <form action={signOut}>
+            <button
+              type="submit"
+              className="focus-visible:ring-focus-ring text-danger flex w-full items-center gap-2 rounded px-3 py-2 text-left text-sm transition-colors hover:bg-[var(--hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset"
+            >
+              <SignOutIcon className="h-4 w-4 shrink-0" />
+              Sign out
+            </button>
+          </form>
+        </div>
       </dialog>
     </>
   );

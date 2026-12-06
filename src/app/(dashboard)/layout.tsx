@@ -180,9 +180,11 @@ export default async function DashboardLayout({
         {/*
           Sidebar Account Menu V1 — name/email are both already resolved
           above (getCurrentMembership()'s own user.name; getVerifiedAuthUser()'s
-          own user.email, the exact same value Header already receives
-          below) — no new query. Sidebar renders them only at `md` and up
-          via its own pinned SidebarAccountMenu footer.
+          own user.email, the exact same values MobileNavigation's own
+          account section below now receives too) — no new query. Sidebar
+          renders them only at `md` and up via its own pinned
+          SidebarAccountMenu footer; MobileNavigation renders them only
+          below `md`, inside its own More drawer's account section.
         */}
         <Sidebar
           disablePrefetch={TEST_MODE}
@@ -201,7 +203,6 @@ export default async function DashboardLayout({
         */}
         <div className="flex min-w-0 flex-1 flex-col">
           <Header
-            email={user.email ?? ""}
             userId={currentUser.id}
             organizations={organizations}
             unreadNotificationCount={unreadNotificationCount}
@@ -224,7 +225,12 @@ export default async function DashboardLayout({
           */}
           <main className="flex-1 p-6">
             <div className="mx-auto max-w-7xl">{children}</div>
-            <MobileNavigation permissions={sidebarPermissions} disablePrefetch={TEST_MODE} />
+            <MobileNavigation
+              permissions={sidebarPermissions}
+              disablePrefetch={TEST_MODE}
+              name={currentUser.name}
+              email={user.email ?? ""}
+            />
           </main>
           <FeedbackWidget
             accountEmail={user.email ?? ""}

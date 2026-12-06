@@ -193,6 +193,83 @@ test.describe("More drawer", () => {
   });
 });
 
+test.describe("More drawer — account section (Mobile Header Compacting)", () => {
+  test.use({ viewport: MOBILE_VIEWPORT });
+
+  test("the top-level header shows no email at narrow width — identity now lives only in the More drawer", async ({
+    context,
+    baseURL,
+    page,
+  }) => {
+    await actAsMember(context, baseURL!, fixtures.owner, fixtures.orgA.id);
+    await gotoAndSettle(page, `${baseURL}/dashboard`);
+
+    const header = page.locator("header");
+    await expect(header.getByText(fixtures.owner.email, { exact: true })).toHaveCount(0);
+  });
+
+  test("the account section shows the signed-in user's name and email, and Sign out is keyboard-reachable with a clear accessible name", async ({
+    context,
+    baseURL,
+    page,
+  }) => {
+    await actAsMember(context, baseURL!, fixtures.owner, fixtures.orgA.id);
+    await gotoAndSettle(page, `${baseURL}/dashboard`);
+
+    await bottomNav(page).getByRole("button", { name: "More" }).click();
+    const drawer = moreDrawer(page);
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByText(fixtures.owner.name, { exact: true })).toBeVisible();
+    await expect(drawer.getByText(fixtures.owner.email, { exact: true })).toBeVisible();
+
+    const signOutButton = drawer.getByRole("button", { name: "Sign out", exact: true });
+    await signOutButton.focus();
+    await expect(signOutButton).toBeFocused();
+  });
+
+  test("the account section's Sign out is wired to the real sign-out action, without actually signing out a real user here — see sidebar-account-menu.spec.ts for the full real-redirect assertion", async ({
+    context,
+    baseURL,
+    page,
+  }) => {
+    await actAsMember(context, baseURL!, fixtures.owner, fixtures.orgA.id);
+    await gotoAndSettle(page, `${baseURL}/dashboard`);
+
+    await bottomNav(page).getByRole("button", { name: "More" }).click();
+    const drawer = moreDrawer(page);
+    const signOutForm = drawer.locator("form", { has: page.getByRole("button", { name: "Sign out", exact: true }) });
+    await expect(signOutForm).toHaveCount(1);
+  });
+
+  test("no control overlap and no page-level horizontal overflow with the account section visible", async ({
+    context,
+    baseURL,
+    page,
+  }) => {
+    await actAsMember(context, baseURL!, fixtures.owner, fixtures.orgA.id);
+    await gotoAndSettle(page, `${baseURL}/dashboard`);
+
+    await bottomNav(page).getByRole("button", { name: "More" }).click();
+    const drawer = moreDrawer(page);
+    await expect(drawer).toBeVisible();
+
+    const overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 1);
+
+    // The account section's own Sign out button must sit below the last
+    // nav group, never overlapping it — a real bounding-box check, not
+    // an inference from class names.
+    const signOutBox = await drawer.getByRole("button", { name: "Sign out", exact: true }).boundingBox();
+    const settingsLinkBox = await drawer.getByRole("link", { name: "Settings" }).boundingBox();
+    expect(signOutBox).not.toBeNull();
+    expect(settingsLinkBox).not.toBeNull();
+    expect(signOutBox!.y).toBeGreaterThanOrEqual(settingsLinkBox!.y + settingsLinkBox!.height);
+  });
+});
+
 test.describe("Permission-filtered drawer content", () => {
   test.use({ viewport: MOBILE_VIEWPORT });
 

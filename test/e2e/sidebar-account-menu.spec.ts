@@ -162,25 +162,37 @@ test.describe("Sidebar account menu — desktop (1280px)", () => {
   });
 });
 
-test.describe("Sidebar account menu — absent on mobile, Header identity/Sign-out unchanged (390px)", () => {
+test.describe("Sidebar account menu — absent on mobile; identity/Sign-out relocated to the More drawer (390px)", () => {
   test.beforeEach(async ({ page, baseURL }) => {
     await actAsOwner(page, baseURL!, fixtures);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/dashboard");
   });
 
-  test("the account menu trigger is not visible; Header's own email and Sign-out remain, unchanged", async ({ page }) => {
+  // Mobile Header Compacting — Header no longer carries identity/Sign-out
+  // at any width (see header-account-cleanup-contract.test.ts); this
+  // replaces the previous version of this test, which asserted the
+  // opposite (that Header's own email/Sign-out were visible on mobile).
+  test("the account menu trigger is not visible; Header no longer shows an email or a Sign-out button", async ({
+    page,
+  }) => {
     await expect(accountMenuTrigger(page)).toBeHidden();
 
     const header = page.locator("header");
-    await expect(header.getByText(fixtures.owner.email, { exact: true })).toBeVisible();
-    const signOutButton = header.getByRole("button", { name: "Sign out", exact: true });
-    await expect(signOutButton).toBeVisible();
+    await expect(header.getByText(fixtures.owner.email, { exact: true })).toHaveCount(0);
+    await expect(header.getByRole("button", { name: "Sign out" })).toHaveCount(0);
   });
 
-  test("mobile Sign out still ends the session and redirects to /login", async ({ page }) => {
-    const header = page.locator("header");
-    await header.getByRole("button", { name: "Sign out", exact: true }).click();
+  test("the More drawer's account section shows the owner's name and email, and Sign out ends the session and redirects to /login", async ({
+    page,
+  }) => {
+    await page.getByRole("button", { name: "More" }).click();
+    const drawer = page.getByRole("dialog", { name: "More" });
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByText(fixtures.owner.name, { exact: true })).toBeVisible();
+    await expect(drawer.getByText(fixtures.owner.email, { exact: true })).toBeVisible();
+
+    await drawer.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(page).toHaveURL(/\/login/);
   });
 });
