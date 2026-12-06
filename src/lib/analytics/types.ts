@@ -99,19 +99,6 @@ export type BillingMetrics = {
 };
 
 /**
- * Deliberately re-reads src/lib/onboarding/progress.ts's own
- * `getOrganizationOnboardingProgress()` rather than re-deriving a percent
- * from OrganizationOnboardingStep rows directly — that function is the
- * one place "percent" already has a single, tested definition (excludes
- * WELCOME, includes FINISH; see that module's own doc comment).
- */
-export type OnboardingMetrics = {
-  percent: number;
-  completedCount: number;
-  totalCount: number;
-};
-
-/**
  * Analytics Stage 3 (docs/analytics-architecture.md §10). The bucket size
  * a chart's x-axis uses — chosen from the selected `TimeRange` (see
  * `calculations/date-ranges.ts`'s own `getBucketUnit`), never fixed,
@@ -224,7 +211,6 @@ export type AnalyticsSnapshot = {
   completion: CompletionMetrics;
   growth: GrowthMetrics;
   billing: BillingMetrics;
-  onboarding: OnboardingMetrics;
   portal: PortalMetrics;
   charts: AnalyticsChartData;
 };

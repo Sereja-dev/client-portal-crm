@@ -156,10 +156,7 @@ export default async function AnalyticsPage({
           </div>
         </section>
 
-        <OrganizationActivitySection
-          activityEventsSeries={data.charts.activityEventsSeries}
-          onboarding={data.onboarding}
-        />
+        <OrganizationActivitySection activityEventsSeries={data.charts.activityEventsSeries} />
 
         <PortalAnalyticsSection
           portal={data.portal}
