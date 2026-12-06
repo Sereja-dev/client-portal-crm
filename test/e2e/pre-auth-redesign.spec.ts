@@ -135,6 +135,197 @@ test.describe("Pre-auth support widget — visibility and route scoping", () => 
     await expect(page.getByRole("button", { name: "Contact Aqenra Support" })).toBeVisible();
   });
 
+  // Registration-overlap fix: on a phone-sized viewport, the trigger's
+  // fixed position can sit over the bottom of the signup form's own
+  // "Create account" button. Only /signup opts into hiding it below the
+  // same 640px breakpoint floating-panel-position.ts already uses for
+  // its own sheet-mode decision (SHEET_BREAKPOINT_PX) — /login has no
+  // such collision and is asserted unaffected right after.
+  test("390px: the widget trigger is hidden on /signup, and Create account is fully visible and unobstructed", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/signup");
+    // getByRole resolves to zero elements once the trigger is
+    // display:none (it's removed from the accessibility tree, the same
+    // mechanism the next test relies on), so the DOM node itself is
+    // found here by its underlying aria-label attribute instead, which
+    // remains present regardless of display state.
+    const triggerNode = page.locator('button[aria-label="Contact Aqenra Support"]');
+    await expect(page.getByRole("button", { name: "Contact Aqenra Support" })).toHaveCount(0);
+
+    const createAccount = page.getByRole("button", { name: "Create account" });
+    await expect(createAccount).toBeVisible();
+    const buttonBox = (await createAccount.boundingBox())!;
+    // display:none (not merely transparent or off-screen) means the
+    // trigger occupies no layout box at all — boundingBox() returns
+    // null — so it cannot visually overlap anything by construction.
+    const triggerBox = await triggerNode.boundingBox();
+    expect(triggerBox).toBeNull();
+    expect(buttonBox.y).toBeGreaterThan(0);
+  });
+
+  test("390px: the hidden trigger on /signup cannot receive keyboard focus, be reached by Tab, or be seen by assistive technology", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/signup");
+    // A role-based query finding nothing is itself the proof: display:none
+    // removes an element from the accessibility tree, and Playwright's
+    // getByRole reads that same tree — so "not exposed to assistive
+    // technology" and "zero matches here" are the same fact, not two
+    // separate claims that happen to agree.
+    await expect(page.getByRole("button", { name: "Contact Aqenra Support" })).toHaveCount(0);
+
+    // The DOM node still exists (confirming this is display:none, not an
+    // unrelated absence), but is unreachable by keyboard and never the
+    // active element.
+    const triggerNode = page.locator('button[aria-label="Contact Aqenra Support"]');
+    await expect(triggerNode).toHaveCount(1);
+    await expect(triggerNode).not.toBeInViewport();
+    await expect(triggerNode).not.toBeFocused();
+
+    // getByRole, not getByLabel: the required-field asterisk is a visible
+    // (if aria-hidden) text node inside the <label>, so getByLabel's
+    // literal-text match against "Email" alone would never match "Email*"
+    // — the same reason the existing login-focused test earlier in this
+    // file already uses getByRole here instead.
+    await page.getByRole("textbox", { name: "Email", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(triggerNode).not.toBeFocused();
+  });
+
+  test("390px: Create account on /signup is a genuine, unobstructed hit target, not merely enabled", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/signup");
+    const createAccount = page.getByRole("button", { name: "Create account" });
+    await createAccount.scrollIntoViewIfNeeded();
+    // { trial: true } runs every one of Playwright's actionability
+    // checks for a click — visible, stable, receives pointer events,
+    // enabled — and then stops: it never dispatches the click, so the
+    // registration form is never submitted. It throws if anything,
+    // including the now-removed trigger, were still intercepting
+    // pointer events at this point. toBeEnabled() alone (an earlier
+    // version of this coverage) cannot tell overlap apart from a
+    // genuinely clear hit target; this can, without touching the form.
+    await createAccount.click({ trial: true });
+  });
+
+  test("390px: the widget trigger remains visible on /login — the registration-only narrow-screen hide does not affect login", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/login");
+    await expect(page.getByRole("button", { name: "Contact Aqenra Support" })).toBeVisible();
+  });
+
+  // SHEET_BREAKPOINT_PX (floating-panel-position.ts) is 640 — Tailwind's
+  // `max-sm:hidden` applies strictly below that, at 639.98px and under,
+  // via a `(max-width: 39.9975rem)` media query. 639/640 is the exact
+  // boundary the registration-overlap fix reuses, asserted directly here
+  // rather than only inferred from the 390px cases above.
+  test("639px vs 640px on /signup: the trigger is hidden one pixel below the breakpoint and visible at it", async ({ page }) => {
+    await page.setViewportSize({ width: 639, height: 900 });
+    await page.goto("/signup");
+    await expect(page.getByRole("button", { name: "Contact Aqenra Support" })).toHaveCount(0);
+
+    await page.setViewportSize({ width: 640, height: 900 });
+    await expect(page.getByRole("button", { name: "Contact Aqenra Support" })).toBeVisible();
+  });
+
+  test("639px vs 640px on /login: the trigger is visible on both sides of the breakpoint, unaffected by the signup-only fix", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 639, height: 900 });
+    await page.goto("/login");
+    await expect(page.getByRole("button", { name: "Contact Aqenra Support" })).toBeVisible();
+
+    await page.setViewportSize({ width: 640, height: 900 });
+    await expect(page.getByRole("button", { name: "Contact Aqenra Support" })).toBeVisible();
+  });
+
+  test("resizing from wide to narrow on /signup while the panel is open leaves it closeable, with no stuck overlay or focus trap", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/signup");
+    const trigger = page.getByRole("button", { name: "Contact Aqenra Support" });
+    await trigger.click();
+    await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    // Still a non-modal panel (aria-modal="false") even after narrowing —
+    // no backdrop ever existed, so there's nothing for a resize to leave
+    // stuck in front of the page; the panel's own Close button and
+    // Escape (already exercised elsewhere in this file) remain the way
+    // out regardless of the now-hidden trigger.
+    await expect(page.getByRole("dialog")).toHaveAttribute("aria-modal", "false");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeHidden();
+
+    // Focus destination after this close: the trigger that would normally
+    // receive it back is itself hidden at this width on /signup, so it
+    // cannot accept focus (confirmed by direct testing). signup/page.tsx
+    // passes AuthShell a `supportWidgetFallbackFocusSelector` naming its
+    // own "Create account" heading for exactly this case — a real,
+    // always-visible, already-meaningful element, never <body> and never
+    // removed/hidden panel content.
+    await expect(page.getByRole("heading", { name: "Create an account", level: 1 })).toBeFocused();
+
+    // The underlying page is still fully interactive: a real keystroke
+    // (not merely toBeEnabled()) reaches the real "Organization name"
+    // field, proving nothing blocks pointer/keyboard interaction with
+    // the form. "Create account" itself is intentionally never clicked
+    // here — see the dedicated non-submitting hit-target test above.
+    const orgName = page.getByRole("textbox", { name: "Organization name", exact: true });
+    await orgName.scrollIntoViewIfNeeded();
+    await orgName.fill("Narrow Viewport Resize Test Co");
+    await expect(orgName).toHaveValue("Narrow Viewport Resize Test Co");
+  });
+
+  test("closing via the panel's own Close button after a wide-to-narrow resize on /signup lands focus the same way Escape does", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/signup");
+    const trigger = page.getByRole("button", { name: "Contact Aqenra Support" });
+    await trigger.click();
+    const dialog = page.getByRole("dialog");
+    await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    // Scoped to the dialog: SupportWidgetForm's own post-submission
+    // success state also renders a "Close" button, so this must not
+    // accidentally match that one if it were ever present.
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeHidden();
+
+    await expect(page.getByRole("heading", { name: "Create an account", level: 1 })).toBeFocused();
+
+    const orgName = page.getByRole("textbox", { name: "Organization name", exact: true });
+    await orgName.scrollIntoViewIfNeeded();
+    await orgName.fill("Narrow Viewport Close Button Test Co");
+    await expect(orgName).toHaveValue("Narrow Viewport Close Button Test Co");
+  });
+
+  test("widening back past 640px after closing on /signup brings the trigger back and it reopens the panel", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/signup");
+    const trigger = page.getByRole("button", { name: "Contact Aqenra Support" });
+    await trigger.click();
+    await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeHidden();
+    await expect(trigger).toHaveCount(0);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await expect(page.getByRole("heading", { name: "Aqenra Support" })).toBeVisible();
+  });
+
   for (const route of ["/", "/forgot-password", "/reset-password", "/organization-unavailable"]) {
     test(`the widget trigger is absent on ${route}`, async ({ page }) => {
       await page.goto(route);
@@ -425,15 +616,27 @@ test.describe("Pre-auth support widget — responsive", () => {
     { width: 390, height: 900 },
     { width: 1280, height: 900 },
   ]) {
-    test(`${vp.width}x${vp.height}: no page-level horizontal overflow on /login or /signup, trigger stays visible and clear of the footer`, async ({
+    test(`${vp.width}x${vp.height}: no page-level horizontal overflow on /login or /signup, trigger stays visible and clear of the footer wherever it's expected`, async ({
       page,
     }) => {
       await page.setViewportSize(vp);
+      // Registration-overlap fix: below the 640px breakpoint, /signup no
+      // longer shows the trigger at all (it would otherwise sit over
+      // "Create account" on exactly these phone-sized viewports) — /login
+      // has no such collision and keeps it at every width, including
+      // this same narrow set. The no-overflow check itself still applies
+      // to both routes at every width; only the trigger-specific checks
+      // are conditional on it actually being expected to render.
       for (const route of ["/login", "/signup"]) {
         await page.goto(route);
         await assertNoHorizontalOverflow(page);
 
+        const triggerExpected = route === "/login" || vp.width >= 640;
         const trigger = page.getByRole("button", { name: "Contact Aqenra Support" });
+        if (!triggerExpected) {
+          await expect(trigger).toHaveCount(0);
+          continue;
+        }
         await expect(trigger).toBeVisible();
 
         const triggerBox = (await trigger.boundingBox())!;

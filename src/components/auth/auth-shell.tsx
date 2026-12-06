@@ -41,6 +41,8 @@ export function AuthShell({
   topRightAction,
   cardClassName = "max-w-[480px]",
   showSupportWidget = false,
+  hideSupportWidgetOnNarrowViewport = false,
+  supportWidgetFallbackFocusSelector,
   children,
 }: {
   /** The one page-header action every route needs its own honest answer for — omitted entirely when no truthful destination exists for the current state (e.g. an already-authenticated invite viewer). */
@@ -58,6 +60,27 @@ export function AuthShell({
    * login/signup form.
    */
   showSupportWidget?: boolean;
+  /**
+   * Registration-overlap fix. Independent of `showSupportWidget` itself
+   * (and ignored when that's `false`) — only `/signup` passes `true`,
+   * because its form's own "Create account" button can sit under the
+   * floating trigger's fixed position on short, narrow viewports; `/login`
+   * has no such collision and keeps the trigger visible at every width,
+   * unchanged. Forwarded as-is to SupportWidget's own `hideOnNarrowViewport`
+   * prop — see that component's doc comment for the exact breakpoint and
+   * mechanism.
+   */
+  hideSupportWidgetOnNarrowViewport?: boolean;
+  /**
+   * Paired with `hideSupportWidgetOnNarrowViewport`: when the panel
+   * closes at a width where the trigger itself is hidden, this plain CSS
+   * selector (not a ref — this prop crosses from a Server Component page
+   * into this Client Component, and refs can't) names a page-owned,
+   * always-visible element to focus instead of leaving focus on the
+   * trigger (which can't accept it) or on `<body>`. Only `/signup` passes
+   * one; every other consumer is unaffected.
+   */
+  supportWidgetFallbackFocusSelector?: string;
   children: ReactNode;
 }) {
   const year = new Date().getFullYear();
@@ -116,7 +139,12 @@ export function AuthShell({
         </div>
       </footer>
 
-      {showSupportWidget && <SupportWidget />}
+      {showSupportWidget && (
+        <SupportWidget
+          hideOnNarrowViewport={hideSupportWidgetOnNarrowViewport}
+          fallbackFocusSelector={supportWidgetFallbackFocusSelector}
+        />
+      )}
     </div>
   );
 }

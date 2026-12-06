@@ -227,7 +227,10 @@ function readOffset(element: HTMLElement): Offset {
  * for free) are reimplemented explicitly below, the same way
  * FeedbackWidget already reimplements them for its own non-modal panel.
  */
-export function SupportWidget() {
+export function SupportWidget({
+  hideOnNarrowViewport = false,
+  fallbackFocusSelector,
+}: { hideOnNarrowViewport?: boolean; fallbackFocusSelector?: string } = {}) {
   const [open, setOpen] = useState(false);
   const [hasOpened, setHasOpened] = useState(false);
   // Incremented each time the panel opens, and passed as SupportWidgetForm's
@@ -277,15 +280,34 @@ export function SupportWidget() {
   // made explicit now that it's no longer the browser's own decision.
   // On close, return focus to the trigger — the same guarantee the
   // native dialog's own `.close()` previously gave for free.
+  //
+  // hideOnNarrowViewport edge case: the panel can only be open while the
+  // trigger is `max-sm:hidden` by resizing narrow *after* opening at a
+  // wider width (the trigger is unclickable at narrow width on /signup,
+  // so that's the only way in) — confirmed by direct testing. In that one
+  // case the trigger can't accept focus at all, so calling `.focus()` on
+  // it would be a no-op. `fallbackFocusSelector` (an opt-in, plain CSS
+  // selector — a ref can't cross the Server/Client boundary from a page
+  // like signup/page.tsx) names a page-owned, always-visible, already-
+  // focusable element to use instead; callers that don't pass it (every
+  // consumer except /signup) keep today's behavior, landing on <body> if
+  // this edge case were ever reached with hideOnNarrowViewport true and
+  // no fallback supplied — a safe, non-trapping rest state, just not the
+  // preferred one.
   const wasOpen = useRef(false);
   useEffect(() => {
     if (open) {
       panelRef.current?.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
     } else if (wasOpen.current) {
-      triggerRef.current?.focus();
+      const trigger = triggerRef.current;
+      if (trigger && getComputedStyle(trigger).display !== "none") {
+        trigger.focus();
+      } else if (fallbackFocusSelector) {
+        document.querySelector<HTMLElement>(fallbackFocusSelector)?.focus();
+      }
     }
     wasOpen.current = open;
-  }, [open]);
+  }, [open, fallbackFocusSelector]);
 
   // Escape and outside-click both close the panel. A document-level
   // listener (rather than per-element handlers) is deliberate: this is
@@ -360,7 +382,19 @@ export function SupportWidget() {
         // sheet there, so the trigger would otherwise sit uselessly
         // underneath it, unreachable either way — the sheet's own Close
         // button, or Escape, close it instead.
-        className={`focus-visible:ring-focus-ring fixed right-4 bottom-[calc(6rem+env(safe-area-inset-bottom))] z-40 flex h-14 w-14 items-center justify-center rounded-full bg-accent text-white shadow-[var(--aqenra-shadow-lg)] motion-safe:transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 sm:right-6 ${open ? "max-sm:hidden" : ""}`}
+        //
+        // hideOnNarrowViewport (registration-overlap fix): unconditionally
+        // hidden below the same `sm` breakpoint this file's own sheet-mode
+        // decision already uses (SHEET_BREAKPOINT_PX, 640px, in
+        // floating-panel-position.ts) — reusing that existing convention
+        // rather than picking a new one. `max-sm:hidden` is plain
+        // `display: none` under that breakpoint, which already removes the
+        // button from the tab order and the accessibility tree on its
+        // own — no separate `tabIndex`/`aria-hidden` needed. Only the
+        // registration page passes this; every other existing consumer
+        // (login, and any future one) keeps today's behavior unchanged by
+        // simply not passing it.
+        className={`focus-visible:ring-focus-ring fixed right-4 bottom-[calc(6rem+env(safe-area-inset-bottom))] z-40 flex h-14 w-14 items-center justify-center rounded-full bg-accent text-white shadow-[var(--aqenra-shadow-lg)] motion-safe:transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 sm:right-6 ${open ? "max-sm:hidden" : ""} ${hideOnNarrowViewport ? "max-sm:hidden" : ""}`}
       >
         <SupportIcon className="h-6 w-6" />
       </button>

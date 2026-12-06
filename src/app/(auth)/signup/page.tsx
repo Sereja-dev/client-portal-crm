@@ -49,8 +49,25 @@ export default async function SignupPage({
         href: redirectTo ? `/login?redirectTo=${encodeURIComponent(redirectTo)}` : "/login",
       }}
       showSupportWidget
+      hideSupportWidgetOnNarrowViewport
+      supportWidgetFallbackFocusSelector="#signup-heading"
     >
-      <h1 className="mb-6 text-3xl font-semibold tracking-tight text-text-primary sm:text-4xl">
+      {/*
+        id + tabIndex={-1}: this heading is the registration-overlap
+        fix's fallback focus destination (see AuthShell's
+        supportWidgetFallbackFocusSelector doc comment) for when the
+        support panel closes while its own trigger is hidden on a narrow
+        viewport — a real, always-visible, already-meaningful landing
+        spot instead of <body>. tabIndex={-1} makes it programmatically
+        focusable without adding it to the normal Tab order, the same
+        convention used for a page's main heading after client-side
+        navigation in many accessible SPA patterns.
+      */}
+      <h1
+        id="signup-heading"
+        tabIndex={-1}
+        className="focus-visible:ring-focus-ring mb-6 rounded text-3xl font-semibold tracking-tight text-text-primary sm:text-4xl focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+      >
         Create an account
       </h1>
       {invalidConfirmationLink && (
