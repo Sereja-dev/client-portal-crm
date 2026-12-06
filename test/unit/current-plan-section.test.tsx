@@ -43,11 +43,15 @@ function buildViewModel(overrides: {
   trialEndsAt?: Date | null;
   trialExpired?: boolean;
   trialDaysRemaining?: number | null;
+  statusLabel?: BillingPageViewModel["statusLabel"];
+  currentPeriodEnd?: Date | null;
+  cancelAtPeriodEnd?: boolean;
+  gracePeriodEndsAt?: Date | null;
 }): BillingPageViewModel {
   return {
     currentPlanKey: "PRO",
     currentPlanName: overrides.freeBetaMode ? "Aqenra Free Beta" : "Pro",
-    statusLabel: "ACTIVE",
+    statusLabel: overrides.statusLabel ?? "ACTIVE",
     statusTone: "success",
     statusNotice: { id: "status", tone: "success", message: "Your subscription is active." },
     accessMode: "FULL_ACCESS",
@@ -59,9 +63,9 @@ function buildViewModel(overrides: {
     trialApproachingEnd: false,
     trialExpired: overrides.trialExpired ?? false,
 
-    currentPeriodEnd: null,
-    cancelAtPeriodEnd: false,
-    gracePeriodEndsAt: null,
+    currentPeriodEnd: overrides.currentPeriodEnd ?? null,
+    cancelAtPeriodEnd: overrides.cancelAtPeriodEnd ?? false,
+    gracePeriodEndsAt: overrides.gracePeriodEndsAt ?? null,
 
     usageRows: [],
     availablePlans: [],
@@ -125,14 +129,18 @@ describe("CurrentPlanSection — Manage subscription availability", () => {
   });
 
   /**
-   * Free Public Beta, Slice 1. freeBetaMode is checked AHEAD of
-   * providerConfigured in the component itself (see current-plan-section.tsx) —
-   * proven here by configuring a real provider while freeBetaMode is also
-   * true, confirming the beta copy still wins (the explicit "must remain
-   * true even if Paddle credentials are configured later for internal
-   * testing" requirement).
+   * Free Public Beta fix (customer-facing Billing cleanup). freeBetaMode
+   * is checked AHEAD of every other branch in the component, including
+   * providerConfigured AND the non-owner fallback — proven here by
+   * configuring a real provider while freeBetaMode is also true,
+   * confirming the beta copy still wins (the explicit "must remain true
+   * even if Paddle credentials are configured later for internal
+   * testing" requirement). No role, owner or not, sees a
+   * subscription-management button during the beta — there is nothing
+   * for anyone to manage, so a disabled button implying otherwise would
+   * be misleading regardless of who is looking at it.
    */
-  it("K/L: OWNER + beta enabled, even with a configured provider: renders the disabled fallback with free-beta copy, never the real ManageSubscriptionButton or the provider-unconfigured copy", () => {
+  it("K/L: OWNER + beta enabled, even with a configured provider: renders the free-beta copy with no button at all, never the real ManageSubscriptionButton, the provider-unconfigured copy, or the owner-only copy", () => {
     const html = renderToStaticMarkup(
       <CurrentPlanSection
         data={buildViewModel({ canManageSubscription: true, providerConfigured: true, freeBetaMode: true })}
@@ -140,10 +148,11 @@ describe("CurrentPlanSection — Manage subscription availability", () => {
     );
     expect(html).toContain("Paid plans aren&#x27;t available during the free beta.");
     expect(html).not.toContain("Billing provider is not configured.");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>\s*Manage subscription\s*<\/button>/);
+    expect(html).not.toContain("Only the organization owner can manage billing.");
+    expect(html).not.toMatch(/<button/);
   });
 
-  it("K/L: OWNER + beta enabled, provider unconfigured: same free-beta fallback, not the provider-unconfigured copy", () => {
+  it("K/L: OWNER + beta enabled, provider unconfigured: same free-beta copy, no button, not the provider-unconfigured copy", () => {
     const html = renderToStaticMarkup(
       <CurrentPlanSection
         data={buildViewModel({ canManageSubscription: true, providerConfigured: false, freeBetaMode: true })}
@@ -151,16 +160,46 @@ describe("CurrentPlanSection — Manage subscription availability", () => {
     );
     expect(html).toContain("Paid plans aren&#x27;t available during the free beta.");
     expect(html).not.toContain("Billing provider is not configured.");
+    expect(html).not.toMatch(/<button/);
   });
 
-  it("non-owner + beta enabled: the owner-only reason still takes precedence over the free-beta copy", () => {
+  it("non-owner + beta enabled: the free-beta copy takes precedence over the owner-only reason, and no button renders for anyone", () => {
     const html = renderToStaticMarkup(
       <CurrentPlanSection
         data={buildViewModel({ canManageSubscription: false, providerConfigured: true, freeBetaMode: true })}
       />,
     );
-    expect(html).toContain("Only the organization owner can manage billing.");
-    expect(html).not.toContain("Paid plans aren&#x27;t available during the free beta.");
+    expect(html).toContain("Paid plans aren&#x27;t available during the free beta.");
+    expect(html).not.toContain("Only the organization owner can manage billing.");
+    expect(html).not.toMatch(/<button/);
+  });
+});
+
+/**
+ * Free Public Beta fix (customer-facing Billing cleanup). The status
+ * badge (StatusBadge, rendering e.g. "Trialing"/"Active"/the raw
+ * subscriptionStatus) is the one other place besides the Manage
+ * subscription button where an internal, pre-beta subscription concept
+ * could still leak into a beta customer's view, right next to the
+ * "Aqenra Free Beta" heading that already names the effective state.
+ */
+describe("CurrentPlanSection — status badge visibility", () => {
+  it("beta enabled: the status badge never renders, regardless of the underlying subscriptionStatus", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({ canManageSubscription: true, providerConfigured: false, freeBetaMode: true })}
+      />,
+    );
+    expect(html).not.toMatch(/Trialing|Active|Legacy|Past Due|Canceled|Incomplete|Unpaid/);
+  });
+
+  it("beta disabled: the status badge renders exactly as before", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({ canManageSubscription: true, providerConfigured: true, freeBetaMode: false })}
+      />,
+    );
+    expect(html).toMatch(/Active/);
   });
 });
 
@@ -208,5 +247,106 @@ describe("CurrentPlanSection — trial countdown row and Free Beta heading", () 
       <CurrentPlanSection data={buildViewModel({ canManageSubscription: true, providerConfigured: false, freeBetaMode: true })} />,
     );
     expect(html).toContain("Aqenra Free Beta");
+  });
+});
+
+/**
+ * Free Public Beta fix (customer-facing Billing cleanup), follow-up.
+ * currentPeriodEnd/cancelAtPeriodEnd/gracePeriodEndsAt are all real,
+ * underlying subscription data, independent of freeBetaMode — unlike
+ * the trial-countdown row above, these three had no freeBetaMode check
+ * at all before this fix, and could render for an internally-sandboxed
+ * test organization with real subscription data while the beta is
+ * running. The whole <dl> is now gated once rather than per-row; these
+ * tests prove that gate actually suppresses each row, not just that it
+ * compiles.
+ */
+describe("CurrentPlanSection — subscription-end, renewal, and grace-period rows", () => {
+  it("beta enabled — 'Your subscription will end on...' never renders, even with cancelAtPeriodEnd and currentPeriodEnd both set", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: true,
+          cancelAtPeriodEnd: true,
+          currentPeriodEnd: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).not.toMatch(/subscription will end/i);
+  });
+
+  it("beta disabled — 'Your subscription will end on...' renders exactly as before", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: false,
+          cancelAtPeriodEnd: true,
+          currentPeriodEnd: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).toMatch(/subscription will end/i);
+  });
+
+  it("beta enabled — 'Renews on...' never renders, even with an ACTIVE status and currentPeriodEnd set", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: true,
+          statusLabel: "ACTIVE",
+          currentPeriodEnd: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).not.toMatch(/renews on/i);
+  });
+
+  it("beta disabled — 'Renews on...' renders exactly as before", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: false,
+          statusLabel: "ACTIVE",
+          currentPeriodEnd: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).toMatch(/renews on/i);
+  });
+
+  it("beta enabled — 'Grace period ends on...' never renders, even with gracePeriodEndsAt set", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: true,
+          gracePeriodEndsAt: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).not.toMatch(/grace period ends/i);
+  });
+
+  it("beta disabled — 'Grace period ends on...' renders exactly as before", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: false,
+          gracePeriodEndsAt: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).toMatch(/grace period ends/i);
   });
 });

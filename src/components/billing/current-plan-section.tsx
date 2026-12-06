@@ -13,31 +13,37 @@ export function CurrentPlanSection({ data }: { data: BillingPageViewModel }) {
           <h2 id="billing-current-plan-heading" className="text-text-primary text-base font-semibold">
             {data.currentPlanName}
           </h2>
-          <div className="mt-1.5">
-            <StatusBadge status={data.statusLabel} />
-          </div>
+          {!data.freeBetaMode && (
+            <div className="mt-1.5">
+              <StatusBadge status={data.statusLabel} />
+            </div>
+          )}
         </div>
 
-        {!data.permissions.canManageSubscription ? (
+        {data.freeBetaMode ? (
+          // Free Public Beta, Slice 1 — checked ahead of every other
+          // branch below, including the non-owner fallback: during the
+          // beta there is no subscription to manage at all (no paid plan
+          // is available to anyone, owner or not), so no button-shaped
+          // element is rendered here in any role. This is deliberately
+          // not the same treatment as the non-owner fallback further
+          // down, whose "only the owner can manage" copy would be
+          // misleading here — it implies a working control exists for
+          // someone, which during the beta is never true for any role.
+          // manageSubscriptionAction independently fails closed for this
+          // case too (see that action's own freeBetaMode check) — this is
+          // UI presentation, not the only defense. Must stay true even if
+          // Paddle is configured later for internal sandbox testing while
+          // the beta is still running.
+          <div className="text-right">
+            <p className="text-text-muted text-xs">Paid plans aren&apos;t available during the free beta.</p>
+          </div>
+        ) : !data.permissions.canManageSubscription ? (
           <div className="text-right">
             <Button type="button" variant="secondary" disabled aria-disabled="true">
               Manage subscription
             </Button>
             <p className="text-text-muted mt-1 text-xs">Only the organization owner can manage billing.</p>
-          </div>
-        ) : data.freeBetaMode ? (
-          // Free Public Beta, Slice 1 — checked ahead of
-          // providerAvailability.configured, deliberately: must stay this
-          // way even if Paddle is configured later for internal sandbox
-          // testing while the beta is still running. manageSubscriptionAction
-          // independently fails closed for the same case (see that
-          // action's own freeBetaMode check) — this disabled button is UI
-          // hiding, not the only defense.
-          <div className="text-right">
-            <Button type="button" variant="secondary" disabled aria-disabled="true">
-              Manage subscription
-            </Button>
-            <p className="text-text-muted mt-1 text-xs">Paid plans aren&apos;t available during the free beta.</p>
           </div>
         ) : !data.providerAvailability.configured ? (
           // Billing provider-unavailable UI remediation: manageSubscriptionAction
@@ -64,46 +70,59 @@ export function CurrentPlanSection({ data }: { data: BillingPageViewModel }) {
         <NoticeBanner notice={data.statusNotice} />
       </div>
 
-      <dl className="text-text-secondary mt-4 space-y-1 text-sm">
-        {/*
-          Free Public Beta, Slice 1: this row is the one other place
-          (besides statusNotice above) that would otherwise surface a
-          trial countdown — gated on !data.freeBetaMode for the same
-          reason buildStatusNotice itself branches on it first.
-        */}
-        {!data.freeBetaMode && data.trialEndsAt && !data.trialExpired && (
-          <div>
-            <dt className="sr-only">Trial ends</dt>
-            <dd>
-              Trial ends on {data.trialEndsAt.toLocaleDateString()}
-              {data.trialDaysRemaining !== null &&
-                ` (${data.trialDaysRemaining} ${data.trialDaysRemaining === 1 ? "day" : "days"} remaining)`}
-              .
-            </dd>
-          </div>
-        )}
+      {/*
+        Free Public Beta fix (customer-facing Billing cleanup): every row
+        in this list is driven directly by raw, real subscription data
+        (currentPeriodEnd/cancelAtPeriodEnd/gracePeriodEndsAt,
+        statusLabel), independent of freeBetaMode — only the Trial-ends
+        row had its own freeBetaMode check; the other three (subscription
+        end, renewal, grace period) had none, and could render real
+        billing detail next to the "Aqenra Free Beta" heading for an
+        internally-sandboxed test organization with real subscription
+        data while the beta is running (the same scenario this
+        component's other freeBetaMode checks already explicitly guard
+        against). Gating the whole list once, rather than adding a fourth
+        one-off check, is deliberate: none of these rows has any
+        legitimate reason to render during the beta, and a single outer
+        gate means a future row added here can't silently reintroduce
+        this same gap.
+      */}
+      {!data.freeBetaMode && (
+        <dl className="text-text-secondary mt-4 space-y-1 text-sm">
+          {data.trialEndsAt && !data.trialExpired && (
+            <div>
+              <dt className="sr-only">Trial ends</dt>
+              <dd>
+                Trial ends on {data.trialEndsAt.toLocaleDateString()}
+                {data.trialDaysRemaining !== null &&
+                  ` (${data.trialDaysRemaining} ${data.trialDaysRemaining === 1 ? "day" : "days"} remaining)`}
+                .
+              </dd>
+            </div>
+          )}
 
-        {data.cancelAtPeriodEnd && data.currentPeriodEnd && (
-          <div>
-            <dt className="sr-only">Subscription ends</dt>
-            <dd>Your subscription will end on {data.currentPeriodEnd.toLocaleDateString()}.</dd>
-          </div>
-        )}
+          {data.cancelAtPeriodEnd && data.currentPeriodEnd && (
+            <div>
+              <dt className="sr-only">Subscription ends</dt>
+              <dd>Your subscription will end on {data.currentPeriodEnd.toLocaleDateString()}.</dd>
+            </div>
+          )}
 
-        {!data.cancelAtPeriodEnd && data.currentPeriodEnd && data.statusLabel === "ACTIVE" && (
-          <div>
-            <dt className="sr-only">Renews</dt>
-            <dd>Renews on {data.currentPeriodEnd.toLocaleDateString()}.</dd>
-          </div>
-        )}
+          {!data.cancelAtPeriodEnd && data.currentPeriodEnd && data.statusLabel === "ACTIVE" && (
+            <div>
+              <dt className="sr-only">Renews</dt>
+              <dd>Renews on {data.currentPeriodEnd.toLocaleDateString()}.</dd>
+            </div>
+          )}
 
-        {data.gracePeriodEndsAt && (
-          <div>
-            <dt className="sr-only">Grace period ends</dt>
-            <dd>Grace period ends on {data.gracePeriodEndsAt.toLocaleDateString()}.</dd>
-          </div>
-        )}
-      </dl>
+          {data.gracePeriodEndsAt && (
+            <div>
+              <dt className="sr-only">Grace period ends</dt>
+              <dd>Grace period ends on {data.gracePeriodEndsAt.toLocaleDateString()}.</dd>
+            </div>
+          )}
+        </dl>
+      )}
     </section>
   );
 }
