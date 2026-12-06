@@ -9,7 +9,6 @@ import { getActivityMetrics } from "../queries/activity-metrics";
 import { getInvoiceCompletionCounts } from "../queries/completion-metrics";
 import { getGrowthMetrics } from "../queries/growth-metrics";
 import { getBillingMetrics } from "../queries/billing-metrics";
-import { getOnboardingMetrics } from "../queries/onboarding-metrics";
 import { getPortalOverview, getPortalActivityCounts, getPortalEngagementCounts } from "../queries/portal-metrics";
 import {
   getClientGrowthSeries,
@@ -78,7 +77,6 @@ export async function getOrganizationAnalytics(
     invoiceCounts,
     growth,
     billing,
-    onboarding,
     portalOverview,
     portalActivity,
     portalEngagement,
@@ -95,7 +93,6 @@ export async function getOrganizationAnalytics(
     getInvoiceCompletionCounts(client, organizationId),
     getGrowthMetrics(client, organizationId, growthBounds, previousGrowthBounds),
     getBillingMetrics(client, organizationId, now),
-    getOnboardingMetrics(organizationId),
     getPortalOverview(client, organizationId),
     getPortalActivityCounts(client, organizationId, growthBounds, previousGrowthBounds),
     getPortalEngagementCounts(client, organizationId, selectedBounds),
@@ -122,7 +119,6 @@ export async function getOrganizationAnalytics(
     },
     growth,
     billing,
-    onboarding,
     portal: {
       ...portalOverview,
       ...portalActivity,

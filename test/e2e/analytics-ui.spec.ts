@@ -88,7 +88,7 @@ test.describe("OWNER", () => {
     await expect(activitySection.locator("svg").first()).toBeVisible();
 
     const orgActivitySection = page.locator("section", { has: page.getByRole("heading", { name: "Organization activity" }) });
-    await expect(orgActivitySection.getByRole("progressbar", { name: "Onboarding progress" })).toBeVisible();
+    await expect(orgActivitySection.locator("svg").first()).toBeVisible();
   });
 
   test("Stage 3: charts have an accessible name via role=img + aria-label, never relying on color alone", async ({ page }) => {
@@ -364,7 +364,7 @@ test.describe("OWNER", () => {
     expect(bodyText).not.toContain(fixtures.orgA.id);
   });
 
-  test("never shows the removed internal subscription-processing items: no Status section, no Subscription events block, no Trial plan label", async ({ page }) => {
+  test("never shows the removed internal subscription-processing items: no Status section, no Subscription events block, no Trial plan label, no duplicated Onboarding progress", async ({ page }) => {
     await page.goto("/analytics");
 
     // The whole "Status" section (Plan, Subscription status badge,
@@ -375,12 +375,15 @@ test.describe("OWNER", () => {
     await expect(page.getByRole("heading", { name: "Status" })).toHaveCount(0);
 
     // The "Subscription events" block (aggregate processed-webhook
-    // count, captioned "Processed status transitions, all time.") was
-    // removed from Organization activity — it never belonged on a
-    // customer-facing page.
+    // count, captioned "Processed status transitions, all time.") and
+    // the "Onboarding progress" bar (a different, older 11-step count
+    // than the Dashboard's own 5-step card — two numbers for what reads
+    // as the same concept) were both removed from Organization activity.
     const orgActivitySection = page.locator("section", { has: page.getByRole("heading", { name: "Organization activity" }) });
     await expect(orgActivitySection.getByText("Subscription events")).toHaveCount(0);
     await expect(orgActivitySection.getByText("Processed status transitions")).toHaveCount(0);
+    await expect(orgActivitySection.getByText("Onboarding progress")).toHaveCount(0);
+    await expect(orgActivitySection.getByRole("progressbar")).toHaveCount(0);
 
     const bodyText = await page.locator("body").innerText();
     expect(bodyText).not.toContain("Processed status transitions");
@@ -622,18 +625,6 @@ test.describe("Regression: Analytics health after unrelated layout changes (PR #
       expect(ariaLabel, `chart image ${i} should have a non-empty aria-label`).toBeTruthy();
       expect(ariaLabel!.trim().length).toBeGreaterThan(0);
     }
-  });
-
-  test("Onboarding integration: Organization activity shows a real onboarding percent, with no Status section left to duplicate it", async ({ page }) => {
-    await page.goto("/analytics");
-    // Onboarding progress used to also be duplicated as a plain
-    // percentage in the now-removed Status section; it still renders
-    // correctly in its one remaining place, Organization activity's own
-    // progress bar (which already shows the percent as visible text,
-    // not only via aria attributes).
-    const orgActivitySection = page.locator("section", { has: page.getByRole("heading", { name: "Organization activity" }) });
-    await expect(orgActivitySection.getByText(/^\d+%$/)).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Status" })).toHaveCount(0);
   });
 
   test("no cross-organization leakage: Org B's client/org data never appears on Org A's Analytics page", async ({ page }) => {

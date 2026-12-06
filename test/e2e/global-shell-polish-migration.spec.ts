@@ -9,9 +9,10 @@ import { injectTestSession } from "../support/e2e-session";
  *
  * Not a class-string snapshot suite — assertions are real rendered
  * behavior (dismiss/skip actions unmounting their own controls, bell
- * open/close, computed-style contrast checks) plus a live Dark check that
- * OnboardingProgressBar's shared Analytics consumer still renders
- * correctly (Batch 4 passive regression).
+ * open/close, computed-style contrast checks) plus live Dark checks for
+ * OnboardingProgressBar (Dashboard) and Analytics' own charts (Batch 4
+ * passive regression) — two separate tests, since Organization activity
+ * no longer also hosts a duplicated OnboardingProgressBar.
  */
 
 test.describe("Design System Batch 5 — Global Shell Polish", () => {
@@ -92,20 +93,29 @@ test.describe("Design System Batch 5 — Global Shell Polish", () => {
     expect(bodyBg).not.toBe("rgb(255, 255, 255)");
   });
 
-  test("Analytics passive regression: OrganizationActivitySection's shared OnboardingProgressBar still renders correctly in Dark", async ({ page, context, baseURL }) => {
+  test("Dashboard passive regression: OnboardingCard's OnboardingProgressBar still renders correctly in Dark", async ({ page, context, baseURL }) => {
+    await dbQuery("user", "update", { where: { id: fixtures.owner.id }, data: { themeMode: "DARK" } });
+    await injectTestSession(context, fixtures.owner, baseURL!);
+    await page.goto("/dashboard");
+    await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("dark");
+
+    const progressbar = page.getByRole("progressbar", { name: "Onboarding progress" });
+    await expect(progressbar).toBeVisible();
+    const trackBg = await progressbar.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(trackBg).not.toBe("rgb(255, 255, 255)");
+  });
+
+  test("Analytics passive regression: charts still render without error in Dark", async ({ page, context, baseURL }) => {
     await dbQuery("user", "update", { where: { id: fixtures.owner.id }, data: { themeMode: "DARK" } });
     await injectTestSession(context, fixtures.owner, baseURL!);
     await page.goto("/analytics");
     await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("dark");
 
     await expect(page.getByRole("heading", { name: "Organization activity" })).toBeVisible();
-    const progressbar = page.getByRole("progressbar", { name: "Onboarding progress" });
-    await expect(progressbar).toBeVisible();
-    const trackBg = await progressbar.evaluate((el) => getComputedStyle(el).backgroundColor);
-    expect(trackBg).not.toBe("rgb(255, 255, 255)");
-
-    // Charts on the same page must still render without error (Batch 4
-    // regression).
+    // Charts on the page must still render without error (Batch 4
+    // regression) — Organization activity no longer also hosts a
+    // duplicated OnboardingProgressBar (removed; see that component's
+    // own doc comment).
     const svgCount = await page.locator("svg").count();
     expect(svgCount).toBeGreaterThan(0);
   });

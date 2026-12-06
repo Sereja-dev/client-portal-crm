@@ -64,7 +64,6 @@ describe("getOrganizationAnalytics", () => {
     expect(snapshot.completion.taskCompletionRate).toBe(0);
     expect(snapshot.completion.invoiceCompletionRate).toBe(0);
     expect(snapshot.growth.clientGrowth.currentPeriodCount).toBe(1);
-    expect(typeof snapshot.onboarding.percent).toBe("number");
   });
 
   it("ADMIN also receives a full snapshot (not just OWNER)", async () => {
@@ -204,10 +203,6 @@ describe("getOrganizationAnalytics — Stage 3 empty-state scenarios", () => {
     expect(snapshot.organization.totalClients).toBe(0);
     expect(snapshot.charts.clientGrowthSeries.points.every((p) => p.count === 0)).toBe(true);
     expect(snapshot.charts.taskActivitySeries.points.every((p) => p.created === 0 && p.completed === 0)).toBe(true);
-    // A brand-new org still has zero OrganizationOnboardingStep rows —
-    // getOrganizationOnboardingProgress() has no error path for that.
-    expect(typeof snapshot.onboarding.percent).toBe("number");
-    expect(snapshot.onboarding.percent).toBeGreaterThanOrEqual(0);
     // No Subscription row — legacy fallback, not an error.
     expect(snapshot.billing.planKey).toBe("LEGACY");
 
