@@ -13,31 +13,37 @@ export function CurrentPlanSection({ data }: { data: BillingPageViewModel }) {
           <h2 id="billing-current-plan-heading" className="text-text-primary text-base font-semibold">
             {data.currentPlanName}
           </h2>
-          <div className="mt-1.5">
-            <StatusBadge status={data.statusLabel} />
-          </div>
+          {!data.freeBetaMode && (
+            <div className="mt-1.5">
+              <StatusBadge status={data.statusLabel} />
+            </div>
+          )}
         </div>
 
-        {!data.permissions.canManageSubscription ? (
+        {data.freeBetaMode ? (
+          // Free Public Beta, Slice 1 — checked ahead of every other
+          // branch below, including the non-owner fallback: during the
+          // beta there is no subscription to manage at all (no paid plan
+          // is available to anyone, owner or not), so no button-shaped
+          // element is rendered here in any role. This is deliberately
+          // not the same treatment as the non-owner fallback further
+          // down, whose "only the owner can manage" copy would be
+          // misleading here — it implies a working control exists for
+          // someone, which during the beta is never true for any role.
+          // manageSubscriptionAction independently fails closed for this
+          // case too (see that action's own freeBetaMode check) — this is
+          // UI presentation, not the only defense. Must stay true even if
+          // Paddle is configured later for internal sandbox testing while
+          // the beta is still running.
+          <div className="text-right">
+            <p className="text-text-muted text-xs">Paid plans aren&apos;t available during the free beta.</p>
+          </div>
+        ) : !data.permissions.canManageSubscription ? (
           <div className="text-right">
             <Button type="button" variant="secondary" disabled aria-disabled="true">
               Manage subscription
             </Button>
             <p className="text-text-muted mt-1 text-xs">Only the organization owner can manage billing.</p>
-          </div>
-        ) : data.freeBetaMode ? (
-          // Free Public Beta, Slice 1 — checked ahead of
-          // providerAvailability.configured, deliberately: must stay this
-          // way even if Paddle is configured later for internal sandbox
-          // testing while the beta is still running. manageSubscriptionAction
-          // independently fails closed for the same case (see that
-          // action's own freeBetaMode check) — this disabled button is UI
-          // hiding, not the only defense.
-          <div className="text-right">
-            <Button type="button" variant="secondary" disabled aria-disabled="true">
-              Manage subscription
-            </Button>
-            <p className="text-text-muted mt-1 text-xs">Paid plans aren&apos;t available during the free beta.</p>
           </div>
         ) : !data.providerAvailability.configured ? (
           // Billing provider-unavailable UI remediation: manageSubscriptionAction

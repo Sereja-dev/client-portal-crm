@@ -125,14 +125,18 @@ describe("CurrentPlanSection — Manage subscription availability", () => {
   });
 
   /**
-   * Free Public Beta, Slice 1. freeBetaMode is checked AHEAD of
-   * providerConfigured in the component itself (see current-plan-section.tsx) —
-   * proven here by configuring a real provider while freeBetaMode is also
-   * true, confirming the beta copy still wins (the explicit "must remain
-   * true even if Paddle credentials are configured later for internal
-   * testing" requirement).
+   * Free Public Beta fix (customer-facing Billing cleanup). freeBetaMode
+   * is checked AHEAD of every other branch in the component, including
+   * providerConfigured AND the non-owner fallback — proven here by
+   * configuring a real provider while freeBetaMode is also true,
+   * confirming the beta copy still wins (the explicit "must remain true
+   * even if Paddle credentials are configured later for internal
+   * testing" requirement). No role, owner or not, sees a
+   * subscription-management button during the beta — there is nothing
+   * for anyone to manage, so a disabled button implying otherwise would
+   * be misleading regardless of who is looking at it.
    */
-  it("K/L: OWNER + beta enabled, even with a configured provider: renders the disabled fallback with free-beta copy, never the real ManageSubscriptionButton or the provider-unconfigured copy", () => {
+  it("K/L: OWNER + beta enabled, even with a configured provider: renders the free-beta copy with no button at all, never the real ManageSubscriptionButton, the provider-unconfigured copy, or the owner-only copy", () => {
     const html = renderToStaticMarkup(
       <CurrentPlanSection
         data={buildViewModel({ canManageSubscription: true, providerConfigured: true, freeBetaMode: true })}
@@ -140,10 +144,11 @@ describe("CurrentPlanSection — Manage subscription availability", () => {
     );
     expect(html).toContain("Paid plans aren&#x27;t available during the free beta.");
     expect(html).not.toContain("Billing provider is not configured.");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>\s*Manage subscription\s*<\/button>/);
+    expect(html).not.toContain("Only the organization owner can manage billing.");
+    expect(html).not.toMatch(/<button/);
   });
 
-  it("K/L: OWNER + beta enabled, provider unconfigured: same free-beta fallback, not the provider-unconfigured copy", () => {
+  it("K/L: OWNER + beta enabled, provider unconfigured: same free-beta copy, no button, not the provider-unconfigured copy", () => {
     const html = renderToStaticMarkup(
       <CurrentPlanSection
         data={buildViewModel({ canManageSubscription: true, providerConfigured: false, freeBetaMode: true })}
@@ -151,16 +156,46 @@ describe("CurrentPlanSection — Manage subscription availability", () => {
     );
     expect(html).toContain("Paid plans aren&#x27;t available during the free beta.");
     expect(html).not.toContain("Billing provider is not configured.");
+    expect(html).not.toMatch(/<button/);
   });
 
-  it("non-owner + beta enabled: the owner-only reason still takes precedence over the free-beta copy", () => {
+  it("non-owner + beta enabled: the free-beta copy takes precedence over the owner-only reason, and no button renders for anyone", () => {
     const html = renderToStaticMarkup(
       <CurrentPlanSection
         data={buildViewModel({ canManageSubscription: false, providerConfigured: true, freeBetaMode: true })}
       />,
     );
-    expect(html).toContain("Only the organization owner can manage billing.");
-    expect(html).not.toContain("Paid plans aren&#x27;t available during the free beta.");
+    expect(html).toContain("Paid plans aren&#x27;t available during the free beta.");
+    expect(html).not.toContain("Only the organization owner can manage billing.");
+    expect(html).not.toMatch(/<button/);
+  });
+});
+
+/**
+ * Free Public Beta fix (customer-facing Billing cleanup). The status
+ * badge (StatusBadge, rendering e.g. "Trialing"/"Active"/the raw
+ * subscriptionStatus) is the one other place besides the Manage
+ * subscription button where an internal, pre-beta subscription concept
+ * could still leak into a beta customer's view, right next to the
+ * "Aqenra Free Beta" heading that already names the effective state.
+ */
+describe("CurrentPlanSection — status badge visibility", () => {
+  it("beta enabled: the status badge never renders, regardless of the underlying subscriptionStatus", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({ canManageSubscription: true, providerConfigured: false, freeBetaMode: true })}
+      />,
+    );
+    expect(html).not.toMatch(/Trialing|Active|Legacy|Past Due|Canceled|Incomplete|Unpaid/);
+  });
+
+  it("beta disabled: the status badge renders exactly as before", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({ canManageSubscription: true, providerConfigured: true, freeBetaMode: false })}
+      />,
+    );
+    expect(html).toMatch(/Active/);
   });
 });
 
