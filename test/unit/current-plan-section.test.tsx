@@ -43,11 +43,15 @@ function buildViewModel(overrides: {
   trialEndsAt?: Date | null;
   trialExpired?: boolean;
   trialDaysRemaining?: number | null;
+  statusLabel?: BillingPageViewModel["statusLabel"];
+  currentPeriodEnd?: Date | null;
+  cancelAtPeriodEnd?: boolean;
+  gracePeriodEndsAt?: Date | null;
 }): BillingPageViewModel {
   return {
     currentPlanKey: "PRO",
     currentPlanName: overrides.freeBetaMode ? "Aqenra Free Beta" : "Pro",
-    statusLabel: "ACTIVE",
+    statusLabel: overrides.statusLabel ?? "ACTIVE",
     statusTone: "success",
     statusNotice: { id: "status", tone: "success", message: "Your subscription is active." },
     accessMode: "FULL_ACCESS",
@@ -59,9 +63,9 @@ function buildViewModel(overrides: {
     trialApproachingEnd: false,
     trialExpired: overrides.trialExpired ?? false,
 
-    currentPeriodEnd: null,
-    cancelAtPeriodEnd: false,
-    gracePeriodEndsAt: null,
+    currentPeriodEnd: overrides.currentPeriodEnd ?? null,
+    cancelAtPeriodEnd: overrides.cancelAtPeriodEnd ?? false,
+    gracePeriodEndsAt: overrides.gracePeriodEndsAt ?? null,
 
     usageRows: [],
     availablePlans: [],
@@ -243,5 +247,106 @@ describe("CurrentPlanSection — trial countdown row and Free Beta heading", () 
       <CurrentPlanSection data={buildViewModel({ canManageSubscription: true, providerConfigured: false, freeBetaMode: true })} />,
     );
     expect(html).toContain("Aqenra Free Beta");
+  });
+});
+
+/**
+ * Free Public Beta fix (customer-facing Billing cleanup), follow-up.
+ * currentPeriodEnd/cancelAtPeriodEnd/gracePeriodEndsAt are all real,
+ * underlying subscription data, independent of freeBetaMode — unlike
+ * the trial-countdown row above, these three had no freeBetaMode check
+ * at all before this fix, and could render for an internally-sandboxed
+ * test organization with real subscription data while the beta is
+ * running. The whole <dl> is now gated once rather than per-row; these
+ * tests prove that gate actually suppresses each row, not just that it
+ * compiles.
+ */
+describe("CurrentPlanSection — subscription-end, renewal, and grace-period rows", () => {
+  it("beta enabled — 'Your subscription will end on...' never renders, even with cancelAtPeriodEnd and currentPeriodEnd both set", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: true,
+          cancelAtPeriodEnd: true,
+          currentPeriodEnd: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).not.toMatch(/subscription will end/i);
+  });
+
+  it("beta disabled — 'Your subscription will end on...' renders exactly as before", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: false,
+          cancelAtPeriodEnd: true,
+          currentPeriodEnd: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).toMatch(/subscription will end/i);
+  });
+
+  it("beta enabled — 'Renews on...' never renders, even with an ACTIVE status and currentPeriodEnd set", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: true,
+          statusLabel: "ACTIVE",
+          currentPeriodEnd: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).not.toMatch(/renews on/i);
+  });
+
+  it("beta disabled — 'Renews on...' renders exactly as before", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: false,
+          statusLabel: "ACTIVE",
+          currentPeriodEnd: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).toMatch(/renews on/i);
+  });
+
+  it("beta enabled — 'Grace period ends on...' never renders, even with gracePeriodEndsAt set", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: true,
+          gracePeriodEndsAt: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).not.toMatch(/grace period ends/i);
+  });
+
+  it("beta disabled — 'Grace period ends on...' renders exactly as before", () => {
+    const html = renderToStaticMarkup(
+      <CurrentPlanSection
+        data={buildViewModel({
+          canManageSubscription: true,
+          providerConfigured: false,
+          freeBetaMode: false,
+          gracePeriodEndsAt: new Date("2026-07-01T00:00:00.000Z"),
+        })}
+      />,
+    );
+    expect(html).toMatch(/grace period ends/i);
   });
 });

@@ -70,46 +70,59 @@ export function CurrentPlanSection({ data }: { data: BillingPageViewModel }) {
         <NoticeBanner notice={data.statusNotice} />
       </div>
 
-      <dl className="text-text-secondary mt-4 space-y-1 text-sm">
-        {/*
-          Free Public Beta, Slice 1: this row is the one other place
-          (besides statusNotice above) that would otherwise surface a
-          trial countdown — gated on !data.freeBetaMode for the same
-          reason buildStatusNotice itself branches on it first.
-        */}
-        {!data.freeBetaMode && data.trialEndsAt && !data.trialExpired && (
-          <div>
-            <dt className="sr-only">Trial ends</dt>
-            <dd>
-              Trial ends on {data.trialEndsAt.toLocaleDateString()}
-              {data.trialDaysRemaining !== null &&
-                ` (${data.trialDaysRemaining} ${data.trialDaysRemaining === 1 ? "day" : "days"} remaining)`}
-              .
-            </dd>
-          </div>
-        )}
+      {/*
+        Free Public Beta fix (customer-facing Billing cleanup): every row
+        in this list is driven directly by raw, real subscription data
+        (currentPeriodEnd/cancelAtPeriodEnd/gracePeriodEndsAt,
+        statusLabel), independent of freeBetaMode — only the Trial-ends
+        row had its own freeBetaMode check; the other three (subscription
+        end, renewal, grace period) had none, and could render real
+        billing detail next to the "Aqenra Free Beta" heading for an
+        internally-sandboxed test organization with real subscription
+        data while the beta is running (the same scenario this
+        component's other freeBetaMode checks already explicitly guard
+        against). Gating the whole list once, rather than adding a fourth
+        one-off check, is deliberate: none of these rows has any
+        legitimate reason to render during the beta, and a single outer
+        gate means a future row added here can't silently reintroduce
+        this same gap.
+      */}
+      {!data.freeBetaMode && (
+        <dl className="text-text-secondary mt-4 space-y-1 text-sm">
+          {data.trialEndsAt && !data.trialExpired && (
+            <div>
+              <dt className="sr-only">Trial ends</dt>
+              <dd>
+                Trial ends on {data.trialEndsAt.toLocaleDateString()}
+                {data.trialDaysRemaining !== null &&
+                  ` (${data.trialDaysRemaining} ${data.trialDaysRemaining === 1 ? "day" : "days"} remaining)`}
+                .
+              </dd>
+            </div>
+          )}
 
-        {data.cancelAtPeriodEnd && data.currentPeriodEnd && (
-          <div>
-            <dt className="sr-only">Subscription ends</dt>
-            <dd>Your subscription will end on {data.currentPeriodEnd.toLocaleDateString()}.</dd>
-          </div>
-        )}
+          {data.cancelAtPeriodEnd && data.currentPeriodEnd && (
+            <div>
+              <dt className="sr-only">Subscription ends</dt>
+              <dd>Your subscription will end on {data.currentPeriodEnd.toLocaleDateString()}.</dd>
+            </div>
+          )}
 
-        {!data.cancelAtPeriodEnd && data.currentPeriodEnd && data.statusLabel === "ACTIVE" && (
-          <div>
-            <dt className="sr-only">Renews</dt>
-            <dd>Renews on {data.currentPeriodEnd.toLocaleDateString()}.</dd>
-          </div>
-        )}
+          {!data.cancelAtPeriodEnd && data.currentPeriodEnd && data.statusLabel === "ACTIVE" && (
+            <div>
+              <dt className="sr-only">Renews</dt>
+              <dd>Renews on {data.currentPeriodEnd.toLocaleDateString()}.</dd>
+            </div>
+          )}
 
-        {data.gracePeriodEndsAt && (
-          <div>
-            <dt className="sr-only">Grace period ends</dt>
-            <dd>Grace period ends on {data.gracePeriodEndsAt.toLocaleDateString()}.</dd>
-          </div>
-        )}
-      </dl>
+          {data.gracePeriodEndsAt && (
+            <div>
+              <dt className="sr-only">Grace period ends</dt>
+              <dd>Grace period ends on {data.gracePeriodEndsAt.toLocaleDateString()}.</dd>
+            </div>
+          )}
+        </dl>
+      )}
     </section>
   );
 }
