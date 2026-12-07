@@ -94,10 +94,16 @@ test.describe("Section Navigation", () => {
       await expect(settingsNav).toBeVisible();
       await expect(settingsNav.getByRole("link", { name: "Billing" })).toHaveAttribute("aria-current", "page");
 
-      // Primary Sidebar Finance ownership of /settings/billing is
-      // unchanged (sidebar.tsx itself was not touched by this feature).
+      // Navigation Regroup Slice 1 — Billing was removed from the primary
+      // Sidebar's Finance group; the primary Sidebar no longer lists a
+      // "Billing" link anywhere. /settings/billing now activates Settings
+      // via the existing /settings/* fallback instead (no explicit child
+      // owns it any more), so the Settings group expands and its own
+      // "Settings" child link is reachable, without being individually
+      // marked current (no Settings-group child href matches this path).
       const primaryNav = page.getByRole("navigation", { name: "Primary" });
-      await expect(primaryNav.getByRole("link", { name: "Billing" })).toHaveAttribute("aria-current", "page");
+      await expect(primaryNav.getByRole("link", { name: "Billing" })).toHaveCount(0);
+      await expect(primaryNav.getByRole("link", { name: "Settings", exact: true })).toBeVisible();
     });
 
     test("/settings/billing never renders Finance tabs directly (page never mounts FinanceTabs)", async ({ page }) => {
@@ -298,12 +304,67 @@ test.describe("Section Navigation", () => {
       await page.goto("/settings/contract-templates");
       const primaryNav = page.getByRole("navigation", { name: "Primary" });
       const documentsLink = primaryNav.getByRole("link", { name: "Contract Templates" });
-      const settingsLink = primaryNav.getByRole("link", { name: "Settings" });
       await expect(documentsLink).toHaveAttribute("aria-current", "page");
-      // Settings' own single-destination top-level link (/settings/notifications) must not also claim "page".
-      const settingsHref = await settingsLink.getAttribute("href");
-      expect(settingsHref).toBe("/settings/notifications");
-      await expect(settingsLink).not.toHaveAttribute("aria-current", "page");
+
+      // Navigation Regroup Slice 1 — Settings is now a two-child group
+      // (Settings, Team) rendered as its own <details> accordion, not a
+      // single-destination top-level Link whose own text was always
+      // visible regardless of active state. When Settings is not the
+      // active group its <details> stays closed (its own summary text
+      // is always present; its two child links are not), which is
+      // itself the proof Documents and Settings are never both active.
+      const settingsDetails = primaryNav.locator("details").filter({ has: page.getByText("Settings", { exact: true }) });
+      const openAttr = await settingsDetails.getAttribute("open");
+      expect(openAttr).toBeNull();
+    });
+  });
+
+  test.describe("Primary Sidebar — Navigation Regroup Slice 1", () => {
+    test.beforeEach(async ({ context, baseURL }) => {
+      await actAs(context, baseURL!, fixtures.owner, fixtures.orgA.id);
+    });
+
+    test("/requests activates Clients in the primary Sidebar, alongside Clients itself; there is no standalone Support group", async ({ page }) => {
+      await page.goto("/requests");
+      const primaryNav = page.getByRole("navigation", { name: "Primary" });
+      // Clients is already the active group for this path, so its
+      // <details> is open from first render — no click needed, unlike
+      // opening a group that is NOT currently active (see Documents/
+      // Settings tests above).
+      await expect(primaryNav.getByRole("link", { name: "Requests" })).toHaveAttribute("aria-current", "page");
+      await expect(primaryNav.getByRole("link", { name: "Clients", exact: true })).toBeVisible();
+      await expect(primaryNav.getByText("Support", { exact: true })).toHaveCount(0);
+    });
+
+    test("/team and /team/permissions both activate Settings in the primary Sidebar, with Team reachable as its own child; there is no standalone Team group", async ({ page }) => {
+      for (const path of ["/team", "/team/permissions"]) {
+        await page.goto(path);
+        const primaryNav = page.getByRole("navigation", { name: "Primary" });
+        const settingsDetails = primaryNav.locator("details").filter({ has: page.getByText("Settings", { exact: true }) });
+        const openAttr = await settingsDetails.getAttribute("open");
+        expect(openAttr).not.toBeNull();
+        await expect(primaryNav.getByRole("link", { name: "Team" })).toHaveAttribute("aria-current", "page");
+      }
+    });
+
+    test("clicking Team inside the primary Sidebar's Settings group reaches the existing, unchanged /team page", async ({ page }) => {
+      await page.goto("/dashboard");
+      const primaryNav = page.getByRole("navigation", { name: "Primary" });
+      await primaryNav.locator("summary", { hasText: "Settings" }).click();
+      await primaryNav.getByRole("link", { name: "Team" }).click();
+      await expect(page).toHaveURL(/\/team$/);
+    });
+
+    test("the Reports group (renamed from Insights) exposes Reports, Analytics, Activity in that approved order, each reachable", async ({ page }) => {
+      await page.goto("/dashboard");
+      const primaryNav = page.getByRole("navigation", { name: "Primary" });
+      await primaryNav.locator("summary", { hasText: "Reports" }).click();
+      const reportsGroup = primaryNav.locator("details").filter({ has: page.getByText("Reports", { exact: true }) });
+      const linkLabels = await reportsGroup.getByRole("link").allTextContents();
+      expect(linkLabels).toEqual(["Reports", "Analytics", "Activity"]);
+
+      await reportsGroup.getByRole("link", { name: "Analytics" }).click();
+      await expect(page).toHaveURL(/\/analytics$/);
     });
   });
 
@@ -316,6 +377,9 @@ test.describe("Section Navigation", () => {
       "/invoices",
       "/quotes",
       "/recurring-invoices",
+      "/requests",
+      "/team",
+      "/team/permissions",
       "/settings/billing",
       "/projects",
       "/tasks",
