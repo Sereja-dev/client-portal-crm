@@ -20,11 +20,30 @@ import type { IconProps } from "@/components/ui/icons";
 /**
  * The four Sidebar groups promoted to direct bottom-nav items — approved
  * Product decision, in the exact order they appear in GROUP_SOURCE
- * (sidebar.tsx). Every other group (Sales, Documents, Support, Insights,
- * Team, Settings) renders inside the "More" drawer instead — see
- * `buildMoreDrawerGroups`.
+ * (sidebar.tsx). Every other group (Sales, Documents, Reports, Settings)
+ * renders inside the "More" drawer instead — see `buildMoreDrawerGroups`.
  */
 export const MOBILE_BOTTOM_NAV_GROUP_KEYS = ["home", "clients", "work", "finance"] as const;
+
+/**
+ * Navigation Regroup Slice 1 — Requests moved from its own standalone
+ * "Support" group into Clients, one of the four promoted groups above.
+ * `buildMoreDrawerGroups`'s own prior rule ("drop a promoted group
+ * wholesale") would make Requests entirely unreachable on mobile: Clients'
+ * bottom-nav tab only ever links to its own first child (/clients — see
+ * `buildMobileBottomNavItems`), and the whole group used to be dropped from
+ * the More drawer too, so nothing would ever expose Requests's own link.
+ *
+ * Clients is the one promoted group whose non-promoted remainder (every
+ * child after the first) is still surfaced, under its own existing label/
+ * icon, inside the More drawer. Home/Work/Finance are deliberately NOT
+ * included here and keep the exact prior wholesale exclusion — their own
+ * extra children (Tasks/Time/Calendar; Invoices/Recurring) remain
+ * reachable only through their existing in-page SectionTabs row, exactly
+ * as before this slice; this fix is scoped to the one group that actually
+ * changed.
+ */
+const MOBILE_MORE_DRAWER_PARTIAL_PROMOTED_KEYS = ["clients"] as const;
 
 export const MOBILE_MORE_KEY = "more";
 
@@ -68,9 +87,28 @@ export function buildMobileBottomNavItems(groups: readonly SidebarNavGroup[]): M
  * the More drawer, in their own existing GROUP_SOURCE order, already
  * permission-filtered (an empty group never reaches here at all — see
  * buildSidebarGroups' own final `.filter`).
+ *
+ * Clients (see MOBILE_MORE_DRAWER_PARTIAL_PROMOTED_KEYS above) is kept
+ * here too, but with its own first child (the bottom-nav tab's own
+ * already-reachable destination) dropped — only its remainder (Requests)
+ * is shown, under the Clients group's own existing label/icon. The final
+ * `.filter` below drops that remainder entirely if it ever became empty
+ * (not possible today — Clients always has exactly two children — but
+ * matches buildSidebarGroups' own identical defensive empty-group rule).
  */
 export function buildMoreDrawerGroups(groups: readonly SidebarNavGroup[]): SidebarNavGroup[] {
-  return groups.filter((group) => !(MOBILE_BOTTOM_NAV_GROUP_KEYS as readonly string[]).includes(group.key));
+  return groups
+    .filter(
+      (group) =>
+        !(MOBILE_BOTTOM_NAV_GROUP_KEYS as readonly string[]).includes(group.key) ||
+        (MOBILE_MORE_DRAWER_PARTIAL_PROMOTED_KEYS as readonly string[]).includes(group.key),
+    )
+    .map((group) =>
+      (MOBILE_MORE_DRAWER_PARTIAL_PROMOTED_KEYS as readonly string[]).includes(group.key)
+        ? { ...group, links: group.links.slice(1) }
+        : group,
+    )
+    .filter((group) => group.links.length > 0);
 }
 
 /**

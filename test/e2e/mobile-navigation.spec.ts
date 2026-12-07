@@ -137,21 +137,53 @@ test.describe("More drawer", () => {
     await expect(moreDrawer(page)).toBeVisible();
 
     // Multi-child groups' own section headers are unambiguous text.
-    for (const group of ["Sales", "Documents", "Support", "Insights"]) {
+    // Navigation Regroup Slice 1 — "Support" no longer exists as a group;
+    // "Insights" is renamed "Reports". "Clients" now also appears here
+    // (see the dedicated assertion below) since Requests, its non-
+    // promoted remainder, must still be reachable on mobile.
+    for (const group of ["Sales", "Documents"]) {
       await expect(moreDrawer(page).getByText(group, { exact: true })).toBeVisible();
     }
-    // Team/Settings are single-child groups whose own section header
-    // text is identical to their one link's own text ("Team"/"Settings")
-    // by design — asserted via the real navigable link instead, which
-    // already proves the group reached the drawer at all.
+    // Reports' own section header text ("Reports") is identical to one of
+    // its own three links' text by design (Reports is promoted first) —
+    // asserted via the real navigable links instead, same reasoning as
+    // Settings/Team immediately below.
+    await expect(moreDrawer(page).getByRole("link", { name: "Reports" })).toBeVisible();
+    await expect(moreDrawer(page).getByRole("link", { name: "Analytics" })).toBeVisible();
+    await expect(moreDrawer(page).getByRole("link", { name: "Activity" })).toBeVisible();
+    // Settings is now a two-child group (Settings, Team) whose own section
+    // header text ("Settings") is identical to one of its own two links'
+    // text by design — asserted via the real navigable links instead.
     await expect(moreDrawer(page).getByRole("link", { name: "Team" })).toBeVisible();
     await expect(moreDrawer(page).getByRole("link", { name: "Settings" })).toBeVisible();
-    // None of the four promoted groups' own labels are duplicated inside
-    // the drawer.
-    for (const promoted of ["Home", "Clients", "Work", "Finance"]) {
+    // Navigation Regroup Slice 1 — Clients' own section header IS present
+    // here (its non-promoted remainder, Requests, needed somewhere to
+    // live), but its already-promoted /clients destination is not
+    // duplicated as a link inside it.
+    await expect(moreDrawer(page).getByText("Clients", { exact: true })).toBeVisible();
+    await expect(moreDrawer(page).getByRole("link", { name: "Requests" })).toBeVisible();
+    await expect(moreDrawer(page).getByRole("link", { name: "Clients", exact: true })).toHaveCount(0);
+    // None of the other three promoted groups' own labels are duplicated
+    // inside the drawer.
+    for (const promoted of ["Home", "Work", "Finance"]) {
       await expect(moreDrawer(page).getByText(promoted, { exact: true })).toHaveCount(0);
     }
 
+    await moreDrawer(page).getByRole("link", { name: "Requests" }).click();
+    await expect(page).toHaveURL(/\/requests$/);
+    await expect(moreDrawer(page)).toBeHidden();
+  });
+
+  test("Navigation Regroup Slice 1 — clicking Team under Settings in the More drawer reaches the existing, unchanged /team page", async ({
+    context,
+    baseURL,
+    page,
+  }) => {
+    await actAsMember(context, baseURL!, fixtures.owner, fixtures.orgA.id);
+    await gotoAndSettle(page, `${baseURL}/dashboard`);
+
+    await bottomNav(page).getByRole("button", { name: "More" }).click();
+    await expect(moreDrawer(page)).toBeVisible();
     await moreDrawer(page).getByRole("link", { name: "Team" }).click();
     await expect(page).toHaveURL(/\/team$/);
     await expect(moreDrawer(page)).toBeHidden();
@@ -273,7 +305,7 @@ test.describe("More drawer — account section (Mobile Header Compacting)", () =
 test.describe("Permission-filtered drawer content", () => {
   test.use({ viewport: MOBILE_VIEWPORT });
 
-  test("OWNER sees Analytics and Reports under Insights; MEMBER sees only Activity (same permission source as desktop Sidebar)", async ({
+  test("OWNER sees Analytics and Reports under the Reports group (renamed from Insights); MEMBER sees only Activity (same permission source as desktop Sidebar)", async ({
     context,
     baseURL,
     page,
