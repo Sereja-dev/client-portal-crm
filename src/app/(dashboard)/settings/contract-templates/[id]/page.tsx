@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -7,6 +8,10 @@ import { ContractTemplateForm, type ContractTemplateFormDefaults } from "@/compo
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { updateContractTemplateAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "Edit contract template — Aqenra",
+};
 
 /**
  * Contract Templates V1 — Settings UI, edit. Only ever renders for a

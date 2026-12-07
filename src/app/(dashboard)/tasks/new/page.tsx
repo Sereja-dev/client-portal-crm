@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -7,6 +8,10 @@ import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { parseSearchParam, type RawSearchParams } from "@/lib/list-params";
 import { createTaskAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "New task — Aqenra",
+};
 
 // Matches Button's own primary variant tokens — same constant used by
 // the Clients/Invoices/Projects/Tasks list pages' own primary action.

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -11,6 +12,10 @@ import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { UnsavedChangesScope } from "@/components/forms/unsaved-changes-scope";
 import { UnsavedChangesCancelLink } from "@/components/forms/unsaved-changes-cancel-link";
 import { createRecurringInvoiceAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "New recurring invoice — Aqenra",
+};
 
 const PRIMARY_LINK_CLASSES =
   "focus-visible:ring-focus-ring rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";

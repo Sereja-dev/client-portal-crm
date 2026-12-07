@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -6,6 +7,10 @@ import { ContractTemplateForm } from "@/components/contract-templates/contract-t
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { createContractTemplateAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "New contract template — Aqenra",
+};
 
 /**
  * Contract Templates V1 — Settings UI, "New template". OWNER/ADMIN-only —

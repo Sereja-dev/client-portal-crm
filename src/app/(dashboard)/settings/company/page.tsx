@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getCurrentMembership } from "@/lib/current-user";
 import { getCompanyProfile } from "@/lib/organization-setup/company-profile";
 import { canManageCompanyProfile } from "@/lib/organization-setup/authorization";
@@ -7,6 +8,10 @@ import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { UnsavedChangesScope } from "@/components/forms/unsaved-changes-scope";
 import { CompanyProfileForm } from "./company-profile-form";
 import { LogoUploadForm } from "./logo-upload-form";
+
+export const metadata: Metadata = {
+  title: "Company settings — Aqenra",
+};
 
 /**
  * Customer Setup Wizard (Stage 6.2). Every member may view (mirrors

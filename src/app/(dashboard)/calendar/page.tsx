@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { WorkTabs } from "@/components/work/work-tabs";
@@ -22,6 +23,10 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { AutoSubmitSelect } from "@/components/list/auto-submit-select";
 import { createCalendarEventAction, updateCalendarEventAction, archiveCalendarEventAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Calendar — Aqenra",
+};
 
 type CalendarView = "month" | "agenda" | "archived";
 

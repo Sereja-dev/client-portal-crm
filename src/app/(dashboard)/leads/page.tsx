@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -36,6 +37,10 @@ import { parseLeadListParams, buildLeadWhere, buildLeadOrderBy, type LeadListPar
 import { formatLeadValue } from "@/lib/leads/format-value";
 import { fetchLeadPipelineColumns } from "./pipeline-query";
 import { parseLeadView, parseLeadStageView, buildLeadsHref, type LeadView } from "./view-params";
+
+export const metadata: Metadata = {
+  title: "Leads — Aqenra",
+};
 
 const PRIMARY_LINK_CLASSES =
   "focus-visible:ring-focus-ring rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";

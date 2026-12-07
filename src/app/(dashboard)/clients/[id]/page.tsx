@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -28,6 +29,10 @@ import {
   fetchClientQuotes,
   fetchClientContracts,
 } from "./profile-query";
+
+export const metadata: Metadata = {
+  title: "Client details — Aqenra",
+};
 
 /**
  * Client Profile Hub V1 — the new canonical "open/view client"

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -9,6 +10,10 @@ import { createTaskCommentAction, editTaskCommentAction, deleteTaskCommentAction
 import { parseSearchParam, type RawSearchParams } from "@/lib/list-params";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
+
+export const metadata: Metadata = {
+  title: "Edit task — Aqenra",
+};
 
 function toDateInputValue(date: Date | null): string {
   return date ? date.toISOString().slice(0, 10) : "";

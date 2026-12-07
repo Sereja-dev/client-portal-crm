@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import { getCurrentMembership } from "@/lib/current-user";
 import { getPaymentDetails } from "@/lib/organization-setup/payment-details";
 import { assertCanAccessPaymentDetails, OrganizationSetupAccessError } from "@/lib/organization-setup/authorization";
 import { PaymentAccessDenied } from "@/components/organization-setup/payment-access-denied";
 import { PaymentDetailsForm } from "./payment-details-form";
+
+export const metadata: Metadata = {
+  title: "Payment settings — Aqenra",
+};
 
 /**
  * Customer Setup Wizard (Stage 6.2). OWNER-only for both read and write —

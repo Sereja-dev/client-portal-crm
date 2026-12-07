@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -9,6 +10,10 @@ import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { UnsavedChangesScope } from "@/components/forms/unsaved-changes-scope";
 import { UnsavedChangesCancelLink } from "@/components/forms/unsaved-changes-cancel-link";
 import { updateRecurringInvoiceAction } from "../../actions";
+
+export const metadata: Metadata = {
+  title: "Edit recurring invoice — Aqenra",
+};
 
 /**
  * Recurring Invoices Phase 2A — edit. Only ever renders template fields

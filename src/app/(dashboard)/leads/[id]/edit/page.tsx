@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -17,6 +18,10 @@ import {
   editLeadTimelineNoteAction,
   deleteLeadTimelineNoteAction,
 } from "./timeline-actions";
+
+export const metadata: Metadata = {
+  title: "Edit lead — Aqenra",
+};
 
 export default async function EditLeadPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;

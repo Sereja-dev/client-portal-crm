@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getCurrentMembership } from "@/lib/current-user";
 import { getBillingPageData } from "@/lib/billing/view-model";
 import { AccessModeBanner } from "@/components/billing/access-mode-banner";
@@ -5,6 +6,10 @@ import { CurrentPlanSection } from "@/components/billing/current-plan-section";
 import { UsageSection } from "@/components/billing/usage-section";
 import { PlansSection } from "@/components/billing/plans-section";
 import { NoticeBanner } from "@/components/billing/notice-banner";
+
+export const metadata: Metadata = {
+  title: "Billing settings — Aqenra",
+};
 
 /**
  * Billing & Subscriptions Stage 3 (this stage's own §2/§3/§4). Staff-only

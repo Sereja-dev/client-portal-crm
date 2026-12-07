@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -7,6 +8,10 @@ import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { loadWorkflowAutomationEntityOptions } from "../options";
 import { createWorkflowAutomationAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "New workflow automation — Aqenra",
+};
 
 /**
  * Workflow Automations V1 — Staff Authoring UI, "New automation".

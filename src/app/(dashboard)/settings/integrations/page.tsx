@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import { getCurrentMembership } from "@/lib/current-user";
 import { assertCanManageIntegrations, IntegrationsAccessError } from "@/lib/integrations/authorization";
 import { getIntegrationConnectionSummary } from "@/lib/integrations/connection";
 import { IntegrationsAccessDenied } from "@/components/integrations/integrations-access-denied";
 import { SlackConnectionCard } from "./slack-connection-card";
+
+export const metadata: Metadata = {
+  title: "Integrations — Aqenra",
+};
 
 /**
  * Integrations V1 (Slack Incoming Webhook only -- architecture lock

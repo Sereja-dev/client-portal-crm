@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentUserOrganization } from "@/lib/current-user";
@@ -5,6 +6,10 @@ import { getContractForStaff } from "@/lib/contracts/queries";
 import { isContractPreviewable } from "@/lib/contracts/status";
 import { ContractDetailsCard, ContractBodyCard } from "@/components/contracts/contract-document-view";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
+
+export const metadata: Metadata = {
+  title: "Contract preview — Aqenra",
+};
 
 /**
  * Documents Slice C — Contract Preview V1. "Live persisted-draft

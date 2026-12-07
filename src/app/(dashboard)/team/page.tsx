@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -35,6 +36,10 @@ import {
   removeMemberAction,
   leaveOrganizationAction,
 } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Team — Aqenra",
+};
 
 /**
  * Team expired-invitation UX remediation. Invitation lifecycle stays

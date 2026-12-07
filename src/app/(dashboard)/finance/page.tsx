@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getCurrentMembership } from "@/lib/current-user";
 import { getCachedEffectivePermissionSet } from "@/lib/permissions/resolver";
 import { FinanceTabs } from "@/components/finance/finance-tabs";
@@ -6,6 +7,10 @@ import { ReportsKpiCard } from "@/components/reports/reports-kpi-card";
 import { formatCurrency } from "@/lib/format";
 import { getFinanceOverview } from "./query";
 import type { RawSearchParams } from "@/lib/list-params";
+
+export const metadata: Metadata = {
+  title: "Finance — Aqenra",
+};
 
 /**
  * Finance Overview V1 (Sub-block A) — the new canonical `/finance`

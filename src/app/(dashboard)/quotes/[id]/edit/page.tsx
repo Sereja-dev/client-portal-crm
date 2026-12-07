@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
@@ -16,6 +17,10 @@ import { getSupportedInvoiceCurrencies } from "@/lib/invoices/currencies";
 import { formatDateOnly } from "@/lib/invoices/date-only";
 import { isQuoteConverted, isQuoteExpired } from "@/lib/quotes/status";
 import { updateQuoteAction } from "../../actions";
+
+export const metadata: Metadata = {
+  title: "Edit quote — Aqenra",
+};
 
 function formatLeadLabel(lead: { name: string; company: string | null; email: string | null }): string {
   let label = lead.name;

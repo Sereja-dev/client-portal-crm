@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -22,6 +23,10 @@ import {
   archiveRecurringInvoiceAction,
   generateDueInvoiceAction,
 } from "../actions";
+
+export const metadata: Metadata = {
+  title: "Recurring invoice details — Aqenra",
+};
 
 const FREQUENCY_LABELS: Record<string, string> = {
   WEEKLY: "Weekly",

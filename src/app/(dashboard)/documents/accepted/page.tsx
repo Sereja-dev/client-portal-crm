@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { DocumentsTabs } from "@/components/documents/documents-tabs";
@@ -10,6 +11,10 @@ import { Table, TableHead, TableHeaderCell, TableBody, TableRow, TableCell } fro
 import { RecordCardList, RecordCard, RecordCardField } from "@/components/ui/record-list";
 import { parseAcceptedDocumentsListParams } from "./query";
 import type { RawSearchParams } from "@/lib/list-params";
+
+export const metadata: Metadata = {
+  title: "Accepted documents — Aqenra",
+};
 
 const TAB_CLASSES =
   "focus-visible:ring-focus-ring rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -7,6 +8,10 @@ import { StaffRequestFilters } from "@/components/client-requests/staff-request-
 import { RequestListWithSelection } from "@/components/client-requests/request-list-with-selection";
 import type { RawSearchParams } from "@/lib/list-params";
 import { parseClientRequestStatusFilter, parseClientRequestPriorityFilter, parseClientRequestAssigneeFilter } from "./view-params";
+
+export const metadata: Metadata = {
+  title: "Requests — Aqenra",
+};
 
 /**
  * Client Requests / Tickets Phase 2A — the Staff requests list. Simple

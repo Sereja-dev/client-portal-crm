@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -16,6 +17,10 @@ import { getInvoiceTemplateDefaults } from "@/lib/invoice-templates/apply";
 import { resolveClientPrefill } from "@/lib/clients/resolve-prefill";
 import { parseSearchParam, type RawSearchParams } from "@/lib/list-params";
 import { createInvoiceAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "New invoice — Aqenra",
+};
 
 /**
  * Invoice Templates V1 — `?templateId=<id>` prefill, layered onto the

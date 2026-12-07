@@ -1,7 +1,12 @@
+import type { Metadata } from "next";
 import { getOrCreateUser } from "@/lib/current-user";
 import { RecoveryPhoneSettings } from "@/components/settings/recovery-phone-settings";
 import { getPhoneCountryOptions, maskPhoneNumber } from "@/lib/phone";
 import { checkPhoneVerificationProviderReadiness } from "@/lib/phone/twilio-verify";
+
+export const metadata: Metadata = {
+  title: "Account settings — Aqenra",
+};
 
 /**
  * Phone Recovery Foundation, Slice B1 (read-only architecture audit:

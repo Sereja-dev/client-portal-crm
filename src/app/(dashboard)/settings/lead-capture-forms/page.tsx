@@ -1,7 +1,12 @@
+import type { Metadata } from "next";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { listLeadCaptureForms } from "@/lib/lead-capture-forms/forms";
 import { LeadCaptureFormsList, type LeadCaptureFormRow } from "@/components/lead-capture-forms/forms-list";
 import { archiveLeadCaptureFormAction, unarchiveLeadCaptureFormAction, setLeadCaptureFormActiveAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Lead capture forms — Aqenra",
+};
 
 /**
  * Public Lead Capture Forms Phase 2A (Staff UI) — the organization's own

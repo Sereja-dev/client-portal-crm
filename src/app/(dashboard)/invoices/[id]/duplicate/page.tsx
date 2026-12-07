@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getCurrentUserOrganization } from "@/lib/current-user";
@@ -12,6 +13,10 @@ import { buildDuplicateInvoiceDefaults, type DuplicateSourceData } from "@/lib/i
 import { isSupportedInvoiceCurrency, getSupportedInvoiceCurrencies } from "@/lib/invoices/currencies";
 import { getCompanyProfile } from "@/lib/organization-setup/company-profile";
 import { createInvoiceAction } from "../../new/actions";
+
+export const metadata: Metadata = {
+  title: "Duplicate invoice — Aqenra",
+};
 
 /**
  * Invoice System — Duplicate-as-new-DRAFT (completing official Slice 2,

@@ -1,9 +1,14 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { listIndustryPresets, summarizeIndustryPreset } from "@/lib/industry-presets/catalog";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { StatusBadge } from "@/components/ui/status-badge";
+
+export const metadata: Metadata = {
+  title: "Industry presets — Aqenra",
+};
 
 /**
  * Industry Presets V1 — Settings → Industry Presets, the main listing

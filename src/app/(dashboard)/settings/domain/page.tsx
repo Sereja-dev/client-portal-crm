@@ -1,7 +1,12 @@
+import type { Metadata } from "next";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { getGeneratedSubdomain } from "@/lib/organization-setup/domain-settings";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
+
+export const metadata: Metadata = {
+  title: "Domain settings — Aqenra",
+};
 
 /**
  * Customer Setup Wizard (Stage 6.2). Every member may view (same "read

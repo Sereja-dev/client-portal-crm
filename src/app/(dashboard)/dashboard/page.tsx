@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getCurrentMembership } from "@/lib/current-user";
 import { formatCurrency } from "@/lib/format";
 import { MetricCard } from "@/components/dashboard/metric-card";
@@ -17,6 +18,10 @@ import { isEligibleForSampleData } from "@/lib/onboarding/sample-data";
 import { shouldRenderOnboardingCard } from "@/components/onboarding/should-render-card";
 import { resolveOnboardingCtaHref } from "@/lib/onboarding/next-step-context";
 import { getDashboardAnalytics } from "./query";
+
+export const metadata: Metadata = {
+  title: "Dashboard — Aqenra",
+};
 
 /**
  * Dashboard Redesign — an operational work center, not a reporting page.

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { markAllNotificationsReadAction } from "@/app/(dashboard)/actions";
@@ -11,6 +12,10 @@ import { LoadMoreLink } from "@/components/activity/load-more-link";
 import { EmptyState } from "@/components/ui/empty-state";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import type { RawSearchParams } from "@/lib/list-params";
+
+export const metadata: Metadata = {
+  title: "Notifications — Aqenra",
+};
 
 // Matches Button's own secondary variant tokens exactly — a real <button>
 // submitting a form (not the shared <Button>, since this is a plain

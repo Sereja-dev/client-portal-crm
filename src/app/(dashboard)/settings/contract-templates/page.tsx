@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
 import { listContractTemplates } from "@/lib/contract-templates/queries";
@@ -8,6 +9,10 @@ import { ContractTemplateStatusTabs } from "@/components/contract-templates/cont
 import { ContractTemplateList, type ContractTemplateRow } from "@/components/contract-templates/contract-template-list";
 import { parseContractTemplateStatusParam } from "./view-params";
 import { archiveContractTemplateAction, restoreContractTemplateAction, duplicateContractTemplateAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Contract templates — Aqenra",
+};
 
 const PRIMARY_LINK_CLASSES =
   "focus-visible:ring-focus-ring rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";

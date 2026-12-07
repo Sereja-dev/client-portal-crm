@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -7,6 +8,10 @@ import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ApplyPresetButton } from "@/components/industry-presets/apply-preset-button";
 import { applyIndustryPresetAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "Industry preset details — Aqenra",
+};
 
 /**
  * Industry Presets V1 — one preset's preview + Apply (locked spec §6/§8/

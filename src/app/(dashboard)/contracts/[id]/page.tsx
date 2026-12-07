@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getCurrentUserOrganization } from "@/lib/current-user";
@@ -19,6 +20,10 @@ import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { TimelineActivityItem } from "@/components/timeline/timeline-activity-item";
 import { formatActivity, type ActivityDisplayModel } from "@/lib/activity/format-activity";
+
+export const metadata: Metadata = {
+  title: "Contract details — Aqenra",
+};
 
 /**
  * Contracts Phase 2 (Staff UI) §17–§19 — the Contract detail/hub page.

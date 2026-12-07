@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -12,6 +13,10 @@ import { listContractTemplates } from "@/lib/contract-templates/queries";
 import { getContractTemplateDefaults } from "@/lib/contract-templates/apply";
 import { parseSearchParam, type RawSearchParams } from "@/lib/list-params";
 import { createContractAction, updateContractInternalNotesAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "New contract — Aqenra",
+};
 
 /**
  * Contracts Phase 2 (Staff UI) — "New contract". Client required (locked

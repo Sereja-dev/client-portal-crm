@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -17,6 +18,10 @@ import { classifyInvoiceArchival } from "@/lib/invoices/pdf/classify-archival";
 import { updateInvoiceAction } from "./actions";
 import { InvoiceAttachmentsSection } from "./attachments-section";
 import { loadInvoiceEmailAttempts } from "@/lib/invoices/email/attempt-history";
+
+export const metadata: Metadata = {
+  title: "Edit invoice — Aqenra",
+};
 
 export default async function EditInvoicePage({
   params,

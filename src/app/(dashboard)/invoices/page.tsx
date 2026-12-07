@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -53,6 +54,10 @@ import {
 import { ColumnVisibilityProvider } from "@/components/list/column-visibility-context";
 import { ColumnVisibilityControl } from "@/components/list/column-visibility-control";
 import { InvoiceDesktopTable, type InvoiceTableRow } from "@/components/invoices/invoice-desktop-table";
+
+export const metadata: Metadata = {
+  title: "Invoices — Aqenra",
+};
 
 // Page-owned primary call-to-action link (navigates, so a real <Link> —
 // not the shared <Button>, which renders a <button>). Matches Button's

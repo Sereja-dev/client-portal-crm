@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getCurrentMembership } from "@/lib/current-user";
 import { getOrganizationAnalytics } from "@/lib/analytics/services/analytics-service";
 import { AnalyticsAccessError } from "@/lib/analytics/authorization";
@@ -15,6 +16,10 @@ import { ChartsSection, ChartPanel } from "@/components/analytics/charts/charts-
 import { OrganizationActivitySection } from "@/components/analytics/charts/organization-activity-section";
 import { PortalAnalyticsSection } from "@/components/analytics/charts/portal-analytics-section";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
+
+export const metadata: Metadata = {
+  title: "Analytics — Aqenra",
+};
 
 /**
  * Analytics Stage 3 (docs/analytics-architecture.md §10/§11). Authorization

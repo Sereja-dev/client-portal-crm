@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentUserOrganization } from "@/lib/current-user";
@@ -8,6 +9,10 @@ import { ContractForm } from "@/components/contracts/contract-form";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { updateContractDocumentAction } from "../../actions";
+
+export const metadata: Metadata = {
+  title: "Edit contract — Aqenra",
+};
 
 /**
  * Contracts Phase 2 (Staff UI) — DRAFT-only document edit. Page-level

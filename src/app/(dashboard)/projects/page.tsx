@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { getCurrentUserOrganization } from "@/lib/current-user";
@@ -41,6 +42,10 @@ import {
 import { ColumnVisibilityProvider } from "@/components/list/column-visibility-context";
 import { ColumnVisibilityControl } from "@/components/list/column-visibility-control";
 import { ProjectDesktopTable, type ProjectTableRow } from "@/components/projects/project-desktop-table";
+
+export const metadata: Metadata = {
+  title: "Projects — Aqenra",
+};
 
 // Page-owned primary call-to-action link (navigates, so a real <Link> —
 // not the shared <Button>, which renders a <button>). Matches Button's

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { WorkTabs } from "@/components/work/work-tabs";
@@ -18,6 +19,10 @@ import {
   parseTimeEntryBillableFilter,
   computeTimeEntryActiveFilterCount,
 } from "./view-params";
+
+export const metadata: Metadata = {
+  title: "Time — Aqenra",
+};
 
 // Same base+"primary" Button classes as a plain `<Link>` styled to
 // match — Button itself renders a real `<button>` with no polymorphic/
