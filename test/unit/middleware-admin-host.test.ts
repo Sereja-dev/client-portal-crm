@@ -225,6 +225,35 @@ describe("middleware — admin hostname root, production mode (TEST_MODE unset)"
   });
 });
 
+describe("middleware — /robots.txt is unaffected by the admin-hostname root redirect rule", () => {
+  /**
+   * The admin-hostname rule only ever matches path === "/" (see the rule
+   * itself and "a non-root path on the exact admin hostname never
+   * redirects" above) — /robots.txt (src/app/robots.ts) must fall through
+   * to the normal updateSession path on both the admin hostname and the
+   * ordinary app hostname, exactly like any other non-root path.
+   */
+  async function expectRobotsFallsThrough(host: string) {
+    delete process.env.TEST_MODE;
+    const sentinel = controlledUpdateSessionResponse();
+    updateSessionMock.mockResolvedValueOnce(sentinel);
+    const middleware = await loadMiddleware();
+    const req = new NextRequest("http://127.0.0.1/robots.txt", { headers: { host } });
+    const res = await middleware(req);
+    expect(updateSessionMock).toHaveBeenCalledTimes(1);
+    expect(updateSessionMock).toHaveBeenCalledWith(req);
+    expect(res).toBe(sentinel);
+  }
+
+  it("admin hostname: /robots.txt is never redirected, falls through to updateSession", async () => {
+    await expectRobotsFallsThrough("admin.aqenra.com");
+  });
+
+  it("ordinary app hostname: /robots.txt falls through to updateSession, same as any other path", async () => {
+    await expectRobotsFallsThrough("app.aqenra.com");
+  });
+});
+
 describe("middleware — admin hostname root, TEST_MODE=1 (local/E2E only)", () => {
   async function testModeRedirectFor(headers: Record<string, string>) {
     process.env.TEST_MODE = "1";
