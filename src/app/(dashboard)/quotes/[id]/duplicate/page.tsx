@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getCurrentUserOrganization } from "@/lib/current-user";
@@ -13,6 +14,10 @@ import { getDuplicateSourceQuote } from "@/lib/quotes/duplicate-source";
 import { buildDuplicateQuoteDefaults, type DuplicateSourceQuoteData } from "@/lib/quotes/duplicate";
 import { suggestNextQuoteNumber } from "@/lib/quotes/suggest-next-quote-number";
 import { createQuoteAction } from "../../actions";
+
+export const metadata: Metadata = {
+  title: "Duplicate quote — Aqenra",
+};
 
 /** "Jane Doe — Acme Inc (jane@acme.com)" — degrades gracefully when company/email are absent. Byte-identical to new/page.tsx's own copy (same established convention per-page, not shared, matching this codebase's own duplicate-helper precedent). */
 function formatLeadLabel(lead: { name: string; company: string | null; email: string | null }): string {

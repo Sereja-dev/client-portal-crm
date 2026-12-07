@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
@@ -12,6 +13,10 @@ import { StaffRequestControls } from "@/components/client-requests/staff-request
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { addStaffClientRequestMessageAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "Request details — Aqenra",
+};
 
 /**
  * Client Requests / Tickets Phase 2A — Staff request detail. Scoped by

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
@@ -9,6 +10,10 @@ import { ProjectForm } from "@/components/projects/project-form";
 import { updateProjectAction } from "./actions";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
+
+export const metadata: Metadata = {
+  title: "Edit project — Aqenra",
+};
 
 function toDateInputValue(date: Date | null): string {
   return date ? date.toISOString().slice(0, 10) : "";

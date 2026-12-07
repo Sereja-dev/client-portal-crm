@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -10,6 +11,10 @@ import { ClientForm } from "@/components/clients/client-form";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { updateClientAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Edit client — Aqenra",
+};
 
 /**
  * Client Profile Hub V1 — this page is now Client field editing ONLY.

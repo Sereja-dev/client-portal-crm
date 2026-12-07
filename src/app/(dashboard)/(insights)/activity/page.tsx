@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -15,6 +16,10 @@ import {
 } from "./query";
 import type { RawSearchParams } from "@/lib/list-params";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
+
+export const metadata: Metadata = {
+  title: "Activity — Aqenra",
+};
 
 // Matches Button's own primary variant tokens — same constant the other
 // migrated list pages (Clients/Invoices/Projects/Tasks) already use for

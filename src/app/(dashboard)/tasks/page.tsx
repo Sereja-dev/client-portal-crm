@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
 import { WorkTabs } from "@/components/work/work-tabs";
@@ -19,6 +20,10 @@ import { parseTaskView, parseBoardMobileStatus, buildTasksHref } from "./view-pa
 import { fetchTaskBoardColumns } from "./board-query";
 import { TaskListWithSelection, type TaskListRow } from "@/components/tasks/task-list-with-selection";
 import { TaskBoard } from "@/components/tasks/task-board";
+
+export const metadata: Metadata = {
+  title: "Tasks — Aqenra",
+};
 
 // Page-owned primary call-to-action link (navigates, so a real <Link> —
 // not the shared <Button>, which renders a <button>). Matches Button's

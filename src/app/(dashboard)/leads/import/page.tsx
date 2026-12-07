@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
 import { canImportData } from "@/lib/import/authorization";
 import { LEAD_IMPORT_FIELDS } from "@/lib/import/fields";
 import { ImportWizard } from "@/components/import/import-wizard";
+
+export const metadata: Metadata = {
+  title: "Import leads — Aqenra",
+};
 
 /**
  * CSV Import Phase 2 — page-level gate (OWNER/ADMIN only). Same

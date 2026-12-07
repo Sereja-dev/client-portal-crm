@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { getActiveCustomFieldFormDefinitions } from "@/lib/custom-fields/entity-form";
@@ -7,6 +8,10 @@ import { ClientForm } from "@/components/clients/client-form";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { createClientAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "New client — Aqenra",
+};
 
 export default async function NewClientPage() {
   // Custom Fields Phase 2B (Section B) — active CLIENT definitions only;

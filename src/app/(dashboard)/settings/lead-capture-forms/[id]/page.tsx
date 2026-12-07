@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
@@ -8,6 +9,10 @@ import { CopyPublicLinkButton } from "@/components/lead-capture-forms/form-row-a
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { updateLeadCaptureFormAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "Edit lead capture form — Aqenra",
+};
 
 export default async function EditLeadCaptureFormPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;

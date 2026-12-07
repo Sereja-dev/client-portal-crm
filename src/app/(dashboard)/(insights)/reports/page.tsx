@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getReportsOverview } from "@/lib/reports/service";
 import { ReportsAccessError } from "@/lib/reports/authorization";
 import { REPORTS_PERIOD_OPTIONS } from "@/lib/reports/period";
@@ -12,6 +13,10 @@ import { ReportsTimeByClientTable } from "@/components/reports/reports-time-by-c
 import { ReportsAccessDenied } from "@/components/reports/reports-access-denied";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import type { RawSearchParams } from "@/lib/list-params";
+
+export const metadata: Metadata = {
+  title: "Reports — Aqenra",
+};
 
 /**
  * Reports Phase 2 — the Staff `/reports` route. Server Component, real

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { DocumentsTabs } from "@/components/documents/documents-tabs";
 import { listGlobalAttachments, resolveFileEntityContexts, fileEntityContextKey } from "@/lib/files/queries";
@@ -9,6 +10,10 @@ import { Table, TableHead, TableHeaderCell, TableBody, TableRow, TableCell } fro
 import { RecordCardList, RecordCard, RecordCardField, RecordCardActions } from "@/components/ui/record-list";
 import { parseFilesListParams } from "./query";
 import type { RawSearchParams } from "@/lib/list-params";
+
+export const metadata: Metadata = {
+  title: "Files — Aqenra",
+};
 
 const ENTITY_TYPE_FILTER_LABELS: Record<string, string> = {
   CLIENT: "Clients",

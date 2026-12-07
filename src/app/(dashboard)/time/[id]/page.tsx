@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -12,6 +13,10 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { updateTimeEntryAction, archiveTimeEntryAction, unarchiveTimeEntryAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "Time entry — Aqenra",
+};
 
 /**
  * Time Tracking Phase 2A — detail/edit. Scoped by id + organizationId

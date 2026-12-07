@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import { getCurrentMembership } from "@/lib/current-user";
 import { listTags } from "@/lib/tags/definitions";
 import { TagsDefinitionsList, type TagDefinitionRow } from "@/components/tags/tags-definitions-list";
 import { EmptyState } from "@/components/ui/empty-state";
 import { createTagAction, updateTagAction, archiveTagAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Tags — Aqenra",
+};
 
 /**
  * Tags V2 — Settings → Tags. OWNER/ADMIN-only, mirroring

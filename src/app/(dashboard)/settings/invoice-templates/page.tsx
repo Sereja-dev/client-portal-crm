@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
 import { listInvoiceTemplates } from "@/lib/invoice-templates/queries";
@@ -8,6 +9,10 @@ import { InvoiceTemplateStatusTabs } from "@/components/invoice-templates/invoic
 import { InvoiceTemplateList, type InvoiceTemplateRow } from "@/components/invoice-templates/invoice-template-list";
 import { parseInvoiceTemplateStatusParam } from "./view-params";
 import { archiveInvoiceTemplateAction, restoreInvoiceTemplateAction, duplicateInvoiceTemplateAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Invoice templates — Aqenra",
+};
 
 const PRIMARY_LINK_CLASSES =
   "focus-visible:ring-focus-ring rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";

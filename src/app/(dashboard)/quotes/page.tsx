@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -38,6 +39,10 @@ import {
 import { ColumnVisibilityProvider } from "@/components/list/column-visibility-context";
 import { ColumnVisibilityControl } from "@/components/list/column-visibility-control";
 import { QuoteDesktopTable, type QuoteTableRow } from "@/components/quotes/quote-desktop-table";
+
+export const metadata: Metadata = {
+  title: "Quotes — Aqenra",
+};
 
 const PRIMARY_LINK_CLASSES =
   "focus-visible:ring-focus-ring rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";

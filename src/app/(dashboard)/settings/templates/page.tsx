@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
 import { listQuoteTemplates } from "@/lib/quote-templates/queries";
@@ -8,6 +9,10 @@ import { QuoteTemplateStatusTabs } from "@/components/quote-templates/quote-temp
 import { QuoteTemplateList, type QuoteTemplateRow } from "@/components/quote-templates/quote-template-list";
 import { parseQuoteTemplateStatusParam } from "./view-params";
 import { archiveQuoteTemplateAction, restoreQuoteTemplateAction, duplicateQuoteTemplateAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Quote templates — Aqenra",
+};
 
 const PRIMARY_LINK_CLASSES =
   "focus-visible:ring-focus-ring rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";

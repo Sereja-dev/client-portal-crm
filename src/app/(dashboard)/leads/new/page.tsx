@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -7,6 +8,10 @@ import { LeadForm } from "@/components/leads/lead-form";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { createLeadFormAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "New lead — Aqenra",
+};
 
 export default async function NewLeadPage() {
   const { organizationId } = await getCurrentUserOrganization();

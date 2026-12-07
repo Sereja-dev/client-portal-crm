@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -7,6 +8,10 @@ import { QuoteTemplateForm } from "@/components/quote-templates/quote-template-f
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { createQuoteTemplateAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "New quote template — Aqenra",
+};
 
 /**
  * Quote Templates Phase 2 — Settings UI, "New template". OWNER/ADMIN-only

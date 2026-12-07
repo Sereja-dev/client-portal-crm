@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { listCustomStatusDefinitions } from "@/lib/custom-statuses/definitions";
 import { EntityTabs } from "@/components/custom-statuses/entity-tabs";
@@ -12,6 +13,10 @@ import {
   setDefaultCustomStatusAction,
   moveCustomStatusAction,
 } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Custom statuses — Aqenra",
+};
 
 /**
  * Custom Statuses Phase 2B (Staff UI) — definition management only

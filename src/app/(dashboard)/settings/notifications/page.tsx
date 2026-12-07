@@ -1,9 +1,14 @@
+import type { Metadata } from "next";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { NOTIFICATION_TYPES, getNotificationPreferenceMap } from "@/lib/notifications/preferences";
 import { NotificationPreferenceToggle } from "@/components/settings/notification-preference-toggle";
 import { ResetPreferencesButton } from "@/components/settings/reset-preferences-button";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import type { NotificationType } from "@/generated/prisma/enums";
+
+export const metadata: Metadata = {
+  title: "Notification settings — Aqenra",
+};
 
 const NOTIFICATION_TYPE_LABELS: Record<NotificationType, { title: string; description: string }> = {
   ROLE_CHANGED: {

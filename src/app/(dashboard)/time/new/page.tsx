@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -9,6 +10,10 @@ import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { parseSearchParam, type RawSearchParams } from "@/lib/list-params";
 import { isUuid } from "@/lib/validation/time-entry";
 import { createTimeEntryAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "Log time — Aqenra",
+};
 
 const PRIMARY_LINK_CLASSES =
   "focus-visible:ring-focus-ring rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";

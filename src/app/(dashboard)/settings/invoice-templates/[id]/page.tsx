@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -8,6 +9,10 @@ import { InvoiceTemplateForm, type InvoiceTemplateFormDefaults } from "@/compone
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { updateInvoiceTemplateAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "Edit invoice template — Aqenra",
+};
 
 /**
  * Invoice Templates V1 — Settings UI, edit. Only ever renders for a

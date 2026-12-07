@@ -69,7 +69,29 @@ describe("production-migration-status.yml — \"Materialize ephemeral Production
     scratchDir = mkdtempSync(join(tmpdir(), "workflow-step-test-"));
     const fullEnv: NodeJS.ProcessEnv = { NODE_ENV: "test", ...env };
     try {
-      const stdout = execFileSync("bash", ["-c", script], { cwd: scratchDir, env: fullEnv, encoding: "utf8" });
+      // The real step's own missing-secret branch deliberately writes a
+      // GitHub Actions `::error::` workflow command to its stderr (see
+      // the workflow file's own comment on that line) — exactly the
+      // diagnostic this suite exists to prove. execFileSync's default
+      // stdio forwards a child's stderr straight through to THIS test
+      // runner's own real stderr in addition to capturing it on the
+      // thrown error, so that literal `::error::` text would otherwise
+      // reach the outer `vitest`/CI process's own output and get
+      // reinterpreted as a real annotation on this (ci-fast.yml) job,
+      // about an unrelated (production-migration-status.yml) workflow —
+      // confirmed directly: GitHub's log scanner matches `::error::`
+      // syntax anywhere in a step's raw output, not only text the step
+      // itself intended as its own diagnostic. Explicit `stdio: "pipe"`
+      // for every stream keeps the capture (err.stdout/err.stderr below
+      // are unaffected) while stopping that forwarding — confirmed
+      // directly: the captured text is identical either way, only the
+      // parent-process passthrough changes.
+      const stdout = execFileSync("bash", ["-c", script], {
+        cwd: scratchDir,
+        env: fullEnv,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+      });
       return { status: 0, stdout, stderr: "" };
     } catch (err) {
       const execError = err as { status?: number; stdout?: string; stderr?: string };

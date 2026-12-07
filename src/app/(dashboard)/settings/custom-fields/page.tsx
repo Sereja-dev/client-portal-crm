@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { listCustomFieldDefinitions } from "@/lib/custom-fields/definitions";
 import { listCustomFieldOptions } from "@/lib/custom-fields/options";
@@ -18,6 +19,10 @@ import {
   unarchiveOptionAction,
   moveOptionAction,
 } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Custom fields — Aqenra",
+};
 
 /**
  * Custom Fields Phase 2A (Staff UI) — definition-management only (Section

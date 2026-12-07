@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -8,6 +9,10 @@ import { QuoteTemplateForm, type QuoteTemplateFormDefaults } from "@/components/
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { updateQuoteTemplateAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "Edit quote template — Aqenra",
+};
 
 /**
  * Quote Templates Phase 2 — Settings UI, edit. Only ever renders for a

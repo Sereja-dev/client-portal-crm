@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { LeadCaptureFormEditor } from "@/components/lead-capture-forms/lead-capture-form-editor";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { createLeadCaptureFormAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "New lead capture form — Aqenra",
+};
 
 export default function NewLeadCaptureFormPage() {
   return (

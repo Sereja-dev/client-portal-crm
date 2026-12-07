@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -19,6 +20,10 @@ import {
   fetchProjectInvoices,
   fetchProjectContracts,
 } from "./profile-query";
+
+export const metadata: Metadata = {
+  title: "Project details — Aqenra",
+};
 
 /**
  * Project Hub V1 — the new canonical "open/view project" destination

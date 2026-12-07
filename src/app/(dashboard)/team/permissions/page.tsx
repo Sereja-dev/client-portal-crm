@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getCurrentMembership } from "@/lib/current-user";
 import { assertCanManageRolePermissions, RolePermissionManagementAccessError } from "@/lib/permissions/authorization";
 import { getEffectivePermissionSet } from "@/lib/permissions/resolver";
@@ -5,6 +6,10 @@ import { getGroupedPermissionCatalog } from "@/lib/permissions/catalog";
 import { RolePermissionsAccessDenied } from "@/components/team/role-permissions-access-denied";
 import { RolePermissionsManager } from "@/components/team/role-permissions-manager";
 import { updateRolePermissionsAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Roles & permissions — Aqenra",
+};
 
 /**
  * Roles / Permissions V1 — /team/permissions, OWNER-only for both read

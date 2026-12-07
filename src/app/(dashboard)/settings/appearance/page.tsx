@@ -1,4 +1,9 @@
+import type { Metadata } from "next";
 import { AppearanceSelector } from "@/components/settings/appearance-selector";
+
+export const metadata: Metadata = {
+  title: "Appearance settings — Aqenra",
+};
 
 /**
  * Aqenra Phase D — staff Settings -> Appearance. No DB read here: the

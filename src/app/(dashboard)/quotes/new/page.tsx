@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -17,6 +18,10 @@ import { getQuoteTemplateDefaults } from "@/lib/quote-templates/apply";
 import { resolveClientPrefill } from "@/lib/clients/resolve-prefill";
 import { parseSearchParam, type RawSearchParams } from "@/lib/list-params";
 import { createQuoteAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "New quote — Aqenra",
+};
 
 /** "Jane Doe — Acme Inc (jane@acme.com)" — degrades gracefully when company/email are absent. */
 function formatLeadLabel(lead: { name: string; company: string | null; email: string | null }): string {

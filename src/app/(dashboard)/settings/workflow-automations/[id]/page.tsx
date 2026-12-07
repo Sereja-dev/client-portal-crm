@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentMembership } from "@/lib/current-user";
@@ -14,6 +15,10 @@ import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { loadWorkflowAutomationEntityOptions } from "../options";
 import { updateWorkflowAutomationAction } from "../actions";
+
+export const metadata: Metadata = {
+  title: "Edit workflow automation — Aqenra",
+};
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

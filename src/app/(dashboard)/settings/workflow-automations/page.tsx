@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { getCurrentMembership } from "@/lib/current-user";
 import { listWorkflowAutomations } from "@/lib/workflow-automations/automations";
 import { describeWorkflowAutomationTrigger, describeWorkflowAutomationConditions, describeWorkflowAutomationActions } from "@/lib/workflow-automations/format-summary";
@@ -5,6 +6,10 @@ import { loadWorkflowAutomationLabelMaps } from "./options";
 import { WorkflowAutomationList, type WorkflowAutomationRow } from "@/components/workflow-automations/workflow-automation-list";
 import { EmptyState } from "@/components/ui/empty-state";
 import { setWorkflowAutomationEnabledAction, archiveWorkflowAutomationAction } from "./actions";
+
+export const metadata: Metadata = {
+  title: "Workflow automations — Aqenra",
+};
 
 /**
  * Workflow Automations V1 — Staff Authoring UI list. OWNER/ADMIN-only,

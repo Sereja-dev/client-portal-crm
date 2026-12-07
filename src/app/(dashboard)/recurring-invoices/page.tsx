@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
 import { getCachedEffectivePermissionSet } from "@/lib/permissions/resolver";
@@ -14,6 +15,10 @@ import { RecordCardList, RecordCard, RecordCardField } from "@/components/ui/rec
 import { formatStatusLabel } from "@/lib/format";
 import type { RawSearchParams } from "@/lib/list-params";
 import { parseRecurringInvoiceStatusFilter, parseRecurringInvoiceClientFilter } from "./view-params";
+
+export const metadata: Metadata = {
+  title: "Recurring invoices — Aqenra",
+};
 
 const PRIMARY_LINK_CLASSES =
   "inline-flex items-center justify-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2";
