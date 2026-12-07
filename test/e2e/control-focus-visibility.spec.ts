@@ -108,17 +108,18 @@ test.describe("Invoice type radios (create page) show a real keyboard focus-visi
  * shared formControlClasses() correction: the resting border now
  * resolves to the dedicated --border-form-control token (not
  * --border-strong), and focus now uses a wider, offset focus-visible:
- * ring (not the previous 1px focus: ring) — on all three distinct
- * underlying elements the one shared builder renders as (a native
- * <input>, a native <select>, and SearchableSelect's own text input).
- * Resting-border and focus assertions both read real computed style,
- * never a Tailwind class string — consistent with this file's own
- * existing convention above. All three controls are reached on the
- * single already-fixture-backed /settings/company page to avoid
- * redundant navigations/seeding.
+ * ring (not the previous 1px focus: ring) — on every distinct
+ * underlying element the one shared builder renders as (a native
+ * <input>, and, as of the Timezone searchable-select adoption,
+ * SearchableSelect's own text input for both Currency and Time zone —
+ * Time zone is no longer a native <select>). Resting-border and focus
+ * assertions both read real computed style, never a Tailwind class
+ * string — consistent with this file's own existing convention above.
+ * All controls are reached on the single already-fixture-backed
+ * /settings/company page to avoid redundant navigations/seeding.
  */
 test.describe("Form controls — resting border resolves to --border-form-control, focus-visible ring is wider/offset", () => {
-  test("native <select> (Time zone): resting border is the new token's color, focus still produces a real ring", async ({
+  test("SearchableSelect (Time zone): resting border is the new token's color, focus still produces a real ring, combobox semantics unchanged", async ({
     page,
     context,
     baseURL,
@@ -126,8 +127,18 @@ test.describe("Form controls — resting border resolves to --border-form-contro
     await actAsMember(context, baseURL!, fixtures.owner, fixtures.orgA.id);
     await page.goto("/settings/company");
 
-    const timezone = page.getByLabel("Time zone");
+    // getByRole("combobox", ...), not getByLabel: this field's own open-
+    // listbox aria-label ("Search time zones…") contains "Time zone" as
+    // a case-insensitive substring, which makes getByLabel ambiguous
+    // the moment .focus() opens it below — see
+    // test/support/select-timezone-option.ts's own header comment for
+    // the same issue, hit directly while writing this file's own tests.
+    const timezone = page.getByRole("combobox", { name: "Time zone" });
     await expect(timezone).toBeVisible();
+    // Confirms this really is SearchableSelect's own text input, not a
+    // native <select> — combobox semantics are the one thing this
+    // adoption must never alter.
+    await expect(timezone).toHaveAttribute("role", "combobox");
 
     const restingBorder = await timezone.evaluate((el) => getComputedStyle(el).borderColor);
     // Sky-Blue/Grayscale Theme Redesign V1 (correction pass) — the
@@ -253,7 +264,13 @@ test.describe("Form controls — resting border resolves to --border-form-contro
     await page.goto("/settings/company");
     await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("dark");
 
-    const timezone = page.getByLabel("Time zone");
+    // getByRole("combobox", ...), not getByLabel: this field's own open-
+    // listbox aria-label ("Search time zones…") contains "Time zone" as
+    // a case-insensitive substring, which makes getByLabel ambiguous
+    // the moment .focus() opens it below — see
+    // test/support/select-timezone-option.ts's own header comment for
+    // the same issue, hit directly while writing this file's own tests.
+    const timezone = page.getByRole("combobox", { name: "Time zone" });
     await expect(timezone).toBeVisible();
 
     const restingBorder = await timezone.evaluate((el) => getComputedStyle(el).borderColor);

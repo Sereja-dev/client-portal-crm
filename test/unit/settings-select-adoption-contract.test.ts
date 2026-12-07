@@ -7,18 +7,22 @@ import { describe, expect, it } from "vitest";
  * elements that hand-copied the shared `Select` primitive's className but
  * omitted its invalid-state (red border) branch — a validation error on
  * either field showed no visual cue, unlike every `Input`-based field on
- * the same form. Time zone still adopts the shared `Select` component
- * exactly as this file originally proved.
+ * the same form.
  *
- * Forms Improvement Slice A1 — Currency has since moved one layer further,
- * from `Select` to the new shared `CurrencySelect` (itself built on
+ * Forms Improvement Slice A1 moved Currency one layer further, from
+ * `Select` to the new shared `CurrencySelect` (itself built on
  * `SearchableSelect`, see src/components/ui/searchable-select.tsx), so it
  * can be searched rather than scrolled through a long native dropdown.
- * This is the mechanical retarget: every assertion that named `<Select`
- * for the Currency control now names `<CurrencySelect` instead; the
- * behavior-relevant prop contract (id/name, the `fieldDefault(...)`-keyed
- * default value, `aria-invalid`, `required`) and the Time zone control's
- * own unchanged `<Select>` assertions are preserved byte-for-byte.
+ *
+ * Timezone searchable-select adoption makes the identical move for Time
+ * zone: the plain `<select>` this file originally proved is retired in
+ * favor of the new shared `TimezoneSelect` (also built on
+ * `SearchableSelect`). This is the mechanical retarget: every assertion
+ * that named `<Select` for the Time zone control now names
+ * `<TimezoneSelect` instead; the behavior-relevant prop contract (id/name,
+ * the `fieldDefault(...)`-keyed default value, `aria-invalid`, `required`)
+ * is preserved byte-for-byte, with one addition — `allowDetectionSuggestion`
+ * — covering the new safe-default precedence this control alone needs.
  */
 
 const SOURCE_PATH = "src/app/(dashboard)/settings/company/company-profile-form.tsx";
@@ -27,10 +31,12 @@ function readSource(): string {
   return readFileSync(SOURCE_PATH, "utf-8");
 }
 
-describe("company-profile-form.tsx — Currency adopts CurrencySelect, Time zone keeps the shared Select primitive", () => {
-  it("imports Select (for Time zone) from the shared ui/select module", () => {
+describe("company-profile-form.tsx — Currency adopts CurrencySelect, Time zone adopts TimezoneSelect", () => {
+  it("imports TimezoneSelect (for Time zone) from the shared organization-setup module", () => {
     const source = readSource();
-    expect(source).toMatch(/import\s*\{\s*Select\s*\}\s*from\s*["']@\/components\/ui\/select["']/);
+    expect(source).toMatch(
+      /import\s*\{\s*TimezoneSelect\s*\}\s*from\s*["']@\/components\/organization-setup\/timezone-select["']/,
+    );
   });
 
   it("imports CurrencySelect (for Currency) from the shared invoices/currency-select module", () => {
@@ -40,14 +46,15 @@ describe("company-profile-form.tsx — Currency adopts CurrencySelect, Time zone
     );
   });
 
-  it("no longer contains a raw <select element", () => {
+  it("no longer imports the native Select primitive, and no longer contains a raw <select element", () => {
     const source = readSource();
+    expect(source).not.toMatch(/from\s*["']@\/components\/ui\/select["']/);
     expect(source).not.toMatch(/<select\b/);
   });
 
-  it("renders exactly one <Select component (Time zone) and exactly one <CurrencySelect component (Currency)", () => {
+  it("renders exactly one <TimezoneSelect component (Time zone) and exactly one <CurrencySelect component (Currency)", () => {
     const source = readSource();
-    expect((source.match(/<Select\b/g) ?? []).length).toBe(1);
+    expect((source.match(/<TimezoneSelect\b/g) ?? []).length).toBe(1);
     expect((source.match(/<CurrencySelect\b/g) ?? []).length).toBe(1);
   });
 
@@ -74,7 +81,7 @@ describe("company-profile-form.tsx — Currency adopts CurrencySelect, Time zone
   it("the Time zone control keeps its exact id/name/defaultValue/aria-invalid/required contract", () => {
     const source = readSource();
     const block = source.slice(source.indexOf("Time zone"), source.indexOf("</fieldset>"));
-    expect(block).toMatch(/<Select/);
+    expect(block).toMatch(/<TimezoneSelect/);
     expect(block).toMatch(/id="timezone"/);
     expect(block).toMatch(/name="timezone"/);
     // Company Profile Failed-Validation Form State Preservation -- see
@@ -82,20 +89,28 @@ describe("company-profile-form.tsx — Currency adopts CurrencySelect, Time zone
     expect(block).toMatch(/defaultValue=\{fieldDefault\(state\.values\?\.timezone, profile\.timezone\)\}/);
     expect(block).toMatch(/aria-invalid=\{!!state\.fieldErrors\?\.timezone\}/);
     expect(block).toMatch(/\brequired\b/);
-    expect(block).toMatch(/timezones\.map/);
+    // TimezoneSelect takes the canonical timezone list as a prop, never as
+    // inline mapped <option> children (that generation now lives inside
+    // buildTimezoneOptions, one layer down).
+    expect(block).toMatch(/supportedTimezones=\{timezones\}/);
+    // Safe-default precedence: a suggestion is only ever allowed when
+    // there is neither a prior submitted value for this field nor an
+    // existing persisted one — the exact same per-field check
+    // fieldDefault() itself already uses, not a new/separate rule.
+    expect(block).toMatch(
+      /allowDetectionSuggestion=\{state\.values\?\.timezone === undefined && profile\.timezone === null\}/,
+    );
   });
 
-  it("neither the <Select> (Time zone) nor the <CurrencySelect> (Currency) call site duplicates a hand-copied className", () => {
+  it("neither the <TimezoneSelect> (Time zone) nor the <CurrencySelect> (Currency) call site carries a hand-copied className", () => {
     const source = readSource();
-    // The old raw <select> elements each carried their own long className
-    // string; the shared Select/CurrencySelect primitives supply this now
-    // (CurrencySelect doesn't even expose a className prop — see its own
-    // module), so neither call site should carry one at all.
-    const selectBlocks = source.match(/<Select[^>]*>/g) ?? [];
-    expect(selectBlocks.length).toBe(1);
+    // Neither shared primitive exposes a className prop at all — see
+    // their own modules — so neither call site should carry one.
+    const timezoneSelectBlocks = source.match(/<TimezoneSelect[\s\S]*?\/>/g) ?? [];
+    expect(timezoneSelectBlocks.length).toBe(1);
     const currencySelectBlocks = source.match(/<CurrencySelect[\s\S]*?\/>/g) ?? [];
     expect(currencySelectBlocks.length).toBe(1);
-    for (const block of [...selectBlocks, ...currencySelectBlocks]) {
+    for (const block of [...timezoneSelectBlocks, ...currencySelectBlocks]) {
       expect(block).not.toMatch(/className=/);
     }
   });

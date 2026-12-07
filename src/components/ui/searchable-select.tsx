@@ -77,6 +77,7 @@ export function SearchableSelect({
   required = false,
   placeholder = "Search…",
   emptyMessage = "No matches",
+  showUnmatchedValueAsText = false,
   "aria-invalid": ariaInvalid,
   "aria-describedby": ariaDescribedBy,
 }: {
@@ -93,6 +94,24 @@ export function SearchableSelect({
   required?: boolean;
   placeholder?: string;
   emptyMessage?: string;
+  /**
+   * Timezone searchable-select adoption — opt-in only, defaulting to
+   * `false` to preserve this primitive's own existing, explicitly
+   * tested contract verbatim (see
+   * test/unit/searchable-select-contract.test.tsx's own "an unrecognized
+   * controlled value renders an empty display, never a thrown error or
+   * a fabricated label" case, which this change must never break for
+   * Currency or any other existing caller). When `true`, a
+   * `currentValue` that matches no option in `options` is still shown
+   * as its own raw text when closed, instead of appearing blank —
+   * needed for a legacy/deprecated stored value (e.g. an old timezone
+   * identifier no longer in the current supported list) that must stay
+   * visible so the user can see what's currently set before picking a
+   * supported replacement. Never affects what gets submitted — the
+   * hidden input already always carries the real `currentValue`
+   * regardless of this flag.
+   */
+  showUnmatchedValueAsText?: boolean;
   "aria-invalid"?: boolean | "true" | "false";
   "aria-describedby"?: string;
 }) {
@@ -192,7 +211,10 @@ export function SearchableSelect({
   }
 
   const invalid = ariaInvalid === true || ariaInvalid === "true";
-  const displayValue = open ? query : (selected?.label ?? "");
+  // See `showUnmatchedValueAsText`'s own doc comment above for why this
+  // is opt-in rather than this primitive's own default behavior.
+  const unmatchedFallback = showUnmatchedValueAsText ? currentValue : "";
+  const displayValue = open ? query : (selected?.label ?? unmatchedFallback);
   const activeOption = activeIndex >= 0 && activeIndex < filtered.length ? filtered[activeIndex] : undefined;
   // No native <select> here means no disabled "— Select a currency —"
   // placeholder <option> either (the old control's own way of guiding a

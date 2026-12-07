@@ -3,6 +3,7 @@ import { seedE2EFixtures, cleanupTestData, dbQuery, type TestFixtures } from "./
 import { injectTestSession } from "../support/e2e-session";
 import { selectCurrencyOption } from "../support/select-currency-option";
 import { selectSearchableOption } from "../support/select-searchable-option";
+import { selectTimezoneOption } from "../support/select-timezone-option";
 
 /**
  * Forms Improvement Slice A1 — real-browser coverage for the new shared
@@ -282,10 +283,13 @@ test.describe("Forms Improvement Slice A1 — searchable currency select", () =>
     await page.getByLabel("Display / company name").fill("A1 Currency Co");
     await page.getByLabel("Legal company name").fill("A1 Currency Co LLC");
     await page.getByLabel("Country").fill("United States");
-    // Time zone (untouched by this slice, still a plain native <select>)
-    // starts on its own disabled placeholder option — a real selection is
-    // required for submission to succeed at all, same as before this slice.
-    await page.getByLabel("Time zone").selectOption("America/New_York");
+    // Time zone is also a searchable select now (Timezone searchable-
+    // select adoption) — whatever it currently shows (a persisted value,
+    // or a client-side detection suggestion, if this fixture organization
+    // has neither yet), a real, explicit selection is still required for
+    // submission to succeed, and this helper's own typed query overrides
+    // whatever was already showing either way.
+    await selectTimezoneOption(page, "Time zone", "America/New_York");
     await page.getByRole("button", { name: "Save company profile" }).click();
     await expect(page.getByText("Company profile saved.")).toBeVisible();
 
@@ -294,7 +298,7 @@ test.describe("Forms Improvement Slice A1 — searchable currency select", () =>
     });
     expect(profile.currency).toBe("AED");
 
-    // Timezone (untouched by this slice) remains a plain native <select>.
+    // Timezone is also a searchable select now, same as Currency.
     await expect(page.getByLabel("Time zone")).toBeVisible();
   });
 
