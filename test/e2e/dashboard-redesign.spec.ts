@@ -106,14 +106,32 @@ test.describe("Dashboard Redesign", () => {
     });
 
     test("View overdue tasks links to the real overdue-filtered Tasks destination and lands correctly", async ({ page }) => {
-      await gotoDashboard(page);
-      const cta = page.getByRole("link", { name: "View overdue tasks" });
-      await expect(cta).toHaveAttribute("href", "/tasks?overdue=true");
-      await cta.click();
-      await expect(page).toHaveURL(/\/tasks\?overdue=true/);
-      // The active-filter state is visible — the subtitle names "overdue"
-      // and the SearchFilterBar's own existing "Clear" link appears.
-      await expect(page.getByText(/overdue task/i)).toBeVisible();
+      // The shared fixture org's own seeded task (test/fixtures/seed.ts) has
+      // no dueDate, so by itself it is never overdue -- the button is now
+      // genuinely absent for an organization with zero overdue tasks (see
+      // the "hidden when there are no overdue tasks" spec), so this test
+      // needs one real overdue task of its own to even reach the button
+      // it's testing.
+      const overdueTask = await dbQuery<{ id: string }>("task", "create", {
+        data: {
+          title: `E2E-DASH-CTA-${Date.now()}`,
+          projectId: fixtures.project.id,
+          organizationId: fixtures.orgA.id,
+          dueDate: new Date("2020-01-01T00:00:00.000Z"),
+        },
+      });
+      try {
+        await gotoDashboard(page);
+        const cta = page.getByRole("link", { name: "View overdue tasks" });
+        await expect(cta).toHaveAttribute("href", "/tasks?overdue=true");
+        await cta.click();
+        await expect(page).toHaveURL(/\/tasks\?overdue=true/);
+        // The active-filter state is visible — the subtitle names "overdue"
+        // and the SearchFilterBar's own existing "Clear" link appears.
+        await expect(page.getByText(/overdue task/i)).toBeVisible();
+      } finally {
+        await dbQuery("task", "deleteMany", { where: { id: overdueTask.id } });
+      }
     });
   });
 

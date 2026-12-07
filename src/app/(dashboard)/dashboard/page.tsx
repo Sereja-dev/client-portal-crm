@@ -115,7 +115,7 @@ export default async function DashboardPage() {
             An overview of your clients, projects, tasks, and invoices.
           </p>
         </div>
-        <DashboardActions demotedDuringOnboarding={onboardingCardVisible} />
+        <DashboardActions demotedDuringOnboarding={onboardingCardVisible} overdueTasksCount={analytics.kpis.overdueTasksCount} />
       </div>
 
       <OnboardingCard progress={onboardingProgress} isDismissed={isOnboardingDismissed} ctaHref={onboardingCtaHref} />
