@@ -33,8 +33,23 @@ const SECONDARY_LINK_CLASSES =
  * and availability are identical in both states, and nothing is hidden. The
  * flag is decided server-side from the very same shouldRenderOnboardingCard
  * condition the card itself uses; omitted/false keeps the exact primary look.
+ *
+ * "View overdue tasks" is omitted entirely (not disabled/greyed) whenever
+ * `overdueTasksCount` is 0 — there is nothing to view, and showing it for
+ * every empty/healthy organization was the reported defect. The caller
+ * passes the Dashboard's own existing `analytics.kpis.overdueTasksCount`
+ * (dashboard/query.ts), already tenant-scoped via the exact same
+ * `{ status: { not: "DONE" }, dueDate: { lt: now } }` definition this
+ * button's own destination filter (tasks/query.ts's buildTaskWhere) uses —
+ * never a second, independently-defined count.
  */
-export function DashboardActions({ demotedDuringOnboarding = false }: { demotedDuringOnboarding?: boolean }) {
+export function DashboardActions({
+  demotedDuringOnboarding = false,
+  overdueTasksCount,
+}: {
+  demotedDuringOnboarding?: boolean;
+  overdueTasksCount: number;
+}) {
   const linkClasses = demotedDuringOnboarding ? SECONDARY_LINK_CLASSES : PRIMARY_LINK_CLASSES;
   return (
     <div className="flex flex-wrap gap-3">
@@ -44,9 +59,11 @@ export function DashboardActions({ demotedDuringOnboarding = false }: { demotedD
       <Link href="/invoices/new" className={linkClasses}>
         Create invoice
       </Link>
-      <Link href="/tasks?overdue=true" className={linkClasses}>
-        View overdue tasks
-      </Link>
+      {overdueTasksCount > 0 && (
+        <Link href="/tasks?overdue=true" className={linkClasses}>
+          View overdue tasks
+        </Link>
+      )}
     </div>
   );
 }

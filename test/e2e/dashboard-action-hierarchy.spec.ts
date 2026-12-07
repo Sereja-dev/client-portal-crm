@@ -15,7 +15,7 @@ import { TEST_EMAIL_DOMAIN } from "../support/env";
  */
 
 let fixtures: TestFixtures;
-const created: { orgId: string; userIds: string[] }[] = [];
+const created: { orgId: string; userIds: string[]; clientId: string; projectId: string; taskId: string }[] = [];
 
 const ACTIONS = [
   { name: "Add client", href: "/clients/new" },
@@ -52,7 +52,22 @@ async function fresh(label: string, opts: { profile?: boolean; demo?: boolean } 
       data: { organizationId: org.id, legalName: `Hier ${label} LLC`, country: "United States", currency: "USD", timezone: "America/New_York" },
     });
   }
-  created.push({ orgId: org.id, userIds: [owner.id, member.id] });
+  // Every hierarchy assertion below exercises "View overdue tasks" through
+  // the shared ACTIONS list, so each fresh org needs a genuinely overdue
+  // task of its own -- the Dashboard now hides the button entirely when an
+  // organization has none (see dashboard-actions.tsx). This is unrelated to
+  // what any individual test is actually asserting (styling/layout/a11y),
+  // so it's seeded unconditionally here rather than per test.
+  const client = await dbQuery<{ id: string }>("client", "create", {
+    data: { name: `Hier ${label} Client`, organizationId: org.id, userId: owner.id },
+  });
+  const project = await dbQuery<{ id: string }>("project", "create", {
+    data: { name: `Hier ${label} Project`, organizationId: org.id, clientId: client.id, ownerId: owner.id },
+  });
+  const task = await dbQuery<{ id: string }>("task", "create", {
+    data: { title: "Hier overdue task", projectId: project.id, organizationId: org.id, dueDate: new Date("2020-01-01T00:00:00.000Z") },
+  });
+  created.push({ orgId: org.id, userIds: [owner.id, member.id], clientId: client.id, projectId: project.id, taskId: task.id });
   return { orgId: org.id, owner, member };
 }
 
@@ -125,7 +140,14 @@ test.describe("Dashboard quick action hierarchy", () => {
   });
 
   test.afterAll(async () => {
-    for (const { orgId, userIds } of created) {
+    for (const { orgId, userIds, clientId, projectId, taskId } of created) {
+      // deleteMany (not delete): the "demo workspace" test below already
+      // deletes every task/project/client under its own org in its own
+      // `finally`, so these rows may already be gone by the time this runs
+      // -- deleteMany is a no-op then, where delete-by-id would throw.
+      await dbQuery("task", "deleteMany", { where: { id: taskId } });
+      await dbQuery("project", "deleteMany", { where: { id: projectId } });
+      await dbQuery("client", "deleteMany", { where: { id: clientId } });
       await dbQuery("organization", "delete", { where: { id: orgId } });
       for (const id of userIds) await dbQuery("user", "delete", { where: { id } });
     }
@@ -176,6 +198,12 @@ test.describe("Dashboard quick action hierarchy", () => {
     await dbQuery("organizationProfile", "create", {
       data: { organizationId: fixtures.orgA.id, legalName: "Test Org A LLC", country: "United States", currency: "USD", timezone: "America/New_York" },
     });
+    // The shared fixture org's own seeded task (test/fixtures/seed.ts) has
+    // no dueDate, so it is never overdue -- expectLabelsAndHrefs below
+    // needs a genuinely overdue one of its own, scoped to this test.
+    const overdueTask = await dbQuery<{ id: string }>("task", "create", {
+      data: { title: "Hier orgA overdue task", projectId: fixtures.project.id, organizationId: fixtures.orgA.id, dueDate: new Date("2020-01-01T00:00:00.000Z") },
+    });
     try {
       await actAs(context, baseURL!, fixtures.owner, fixtures.orgA.id);
       await openDashboard(page);
@@ -184,6 +212,7 @@ test.describe("Dashboard quick action hierarchy", () => {
       await expectPrimary(page);
     } finally {
       await dbQuery("organizationProfile", "deleteMany", { where: { organizationId: fixtures.orgA.id } });
+      await dbQuery("task", "deleteMany", { where: { id: overdueTask.id } });
     }
   });
 
