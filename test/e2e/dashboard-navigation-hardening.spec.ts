@@ -3,6 +3,7 @@ import { test, expect, type BrowserContext } from "@playwright/test";
 import { seedE2EFixtures, cleanupTestData, dbQuery, type TestFixtures } from "./fixtures";
 import { injectTestSession } from "../support/e2e-session";
 import { selectCurrencyOption } from "../support/select-currency-option";
+import { selectTimezoneOption } from "../support/select-timezone-option";
 
 /**
  * Dashboard-navigation hardening (post-audit). Covers the concrete
@@ -126,7 +127,7 @@ test.describe("Dashboard navigation hardening", () => {
     await page.getByLabel("Display / company name").fill("Hardening Co");
     await page.getByLabel("Legal company name").fill("Hardening Co LLC");
     await selectCurrencyOption(page, "Currency", "USD");
-    await page.getByLabel("Time zone").selectOption({ index: 1 });
+    await selectTimezoneOption(page, "Time zone", "America/New_York");
     await page.getByLabel("Country").fill("US");
     await page.getByRole("button", { name: "Save company profile" }).click();
 

@@ -4,9 +4,9 @@ import { useActionState, useEffect, useRef, useState } from "react";
 import { updateCompanyProfileAction } from "./actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
 import { CurrencySelect } from "@/components/invoices/currency-select";
-import { FormField, FormErrorMessage } from "@/components/ui/form-field";
+import { TimezoneSelect } from "@/components/organization-setup/timezone-select";
+import { FormField, FormErrorMessage, describedByIds } from "@/components/ui/form-field";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { ConfirmDialog, type ConfirmDialogHandle } from "@/components/ui/confirm-dialog";
 import { callActionWithStaleRecovery } from "@/lib/action-error";
@@ -281,6 +281,45 @@ function CompanyProfileFormFields({
     setCurrentSnapshot(buildCompanyProfileDirtySnapshot({ ...raw, ...overrides }));
   }
 
+  /**
+   * Review finding — a detected-timezone suggestion alone (nobody has
+   * touched anything yet) was marking the form dirty, because the
+   * original design notified it through the same `onChange` a genuine
+   * user selection uses, which only ever updates `currentSnapshot`
+   * while `baseline` stays at `profile.timezone` (`null` for the exact
+   * brand-new-organization case this suggestion exists for) — so the
+   * two diverged immediately, arming an unsaved-changes warning the
+   * user never earned. A suggestion is, by definition, what "clean"
+   * already looks like until the user actually changes it, so it must
+   * move BOTH `baseline` and `currentSnapshot` together in the ordinary
+   * case. `TimezoneSelect`'s own separate `onDetectedSuggestionApplied`
+   * callback (never fired for a real user selection — see its own doc
+   * comment) is wired here, and only here, to do exactly that. A real
+   * user edit still only calls `recomputeCurrentSnapshot` above, so it
+   * still correctly diverges from `baseline` and marks the form dirty,
+   * including a user picking a zone different from the suggestion.
+   *
+   * Follow-up review finding — `baseline.timezone` is updated
+   * UNCONDITIONALLY here, even when `applyToCurrentSnapshot` is `false`
+   * (the user already picked a different zone before this callback
+   * fired — see `resolveDetectedSuggestionNotification`'s own doc
+   * comment for why that split is itself race-safe). Moving `baseline`
+   * alone never touches what's visible or submitted, so it's always
+   * safe regardless of timing — and doing it unconditionally is exactly
+   * what lets the field correctly become clean again later if the user
+   * changes their mind and picks the originally-suggested zone a second
+   * time: without this, `baseline.timezone` would stay stuck at the
+   * organization's true original value (`null`) forever, and returning
+   * to the suggested zone would still show dirty even though it now
+   * matches what was always the intended clean starting point.
+   */
+  function applyDetectedTimezoneSuggestion(value: string, applyToCurrentSnapshot: boolean) {
+    setBaseline((previous) => ({ ...previous, timezone: value }));
+    if (applyToCurrentSnapshot) {
+      setCurrentSnapshot((previous) => ({ ...previous, timezone: value }));
+    }
+  }
+
   // Forms Improvement Slice C1b — submit-time candidate capture. A
   // non-preventing `onSubmit` runs during the exact same synchronous
   // native `submit` event React's own `action={formAction}` handling
@@ -444,24 +483,33 @@ function CompanyProfileFormFields({
           </FormField>
 
           <FormField label="Time zone" htmlFor="timezone" required error={state.fieldErrors?.timezone}>
-            {/* See the Currency field's own comment above -- same defect, same fix. */}
-            <Select
+            {/*
+              Timezone searchable-select adoption — same defect, same fix
+              as the Currency field's own comment above describes
+              (CurrencySelect's migration), plus one addition: a one-time,
+              client-only suggestion of the browser-detected zone,
+              allowed ONLY when there is neither a prior submitted value
+              for this field (`state.values?.timezone === undefined`,
+              the exact same per-field check `fieldDefault` itself
+              already uses) nor an existing persisted one
+              (`profile.timezone === null`, i.e. a genuinely new/
+              unconfigured organization). Either one present always wins
+              over detection — see TimezoneSelect's own doc comment for
+              the full precedence/hydration-safety reasoning.
+            */}
+            <TimezoneSelect
               key={fieldDefault(state.values?.timezone, profile.timezone)}
               id="timezone"
               name="timezone"
               defaultValue={fieldDefault(state.values?.timezone, profile.timezone)}
+              onChange={(value) => recomputeCurrentSnapshot({ timezone: value })}
+              onDetectedSuggestionApplied={applyDetectedTimezoneSuggestion}
+              supportedTimezones={timezones}
+              allowDetectionSuggestion={state.values?.timezone === undefined && profile.timezone === null}
               aria-invalid={!!state.fieldErrors?.timezone}
+              aria-describedby={describedByIds(state.fieldErrors?.timezone && "timezone-error")}
               required
-            >
-              <option value="" disabled>
-                Select a time zone
-              </option>
-              {timezones.map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz}
-                </option>
-              ))}
-            </Select>
+            />
           </FormField>
         </fieldset>
 

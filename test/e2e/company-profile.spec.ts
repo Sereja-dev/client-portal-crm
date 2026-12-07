@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { seedE2EFixtures, cleanupTestData, dbQuery, type TestFixtures } from "./fixtures";
 import { injectTestSession } from "../support/e2e-session";
 import { selectCurrencyOption } from "../support/select-currency-option";
+import { selectTimezoneOption } from "../support/select-timezone-option";
 
 /**
  * Forms Improvement Slice C1b — the one way to observe
@@ -102,7 +103,7 @@ test.describe("Company Profile — timezone persistence diagnostic", () => {
     await page.goto(COMPANY_PROFILE_PATH);
     await expect(page.getByLabel("Time zone")).toHaveValue("Asia/Singapore");
 
-    await page.getByLabel("Time zone").selectOption("Asia/Bangkok");
+    await selectTimezoneOption(page, "Time zone", "Asia/Bangkok");
     await Promise.all([
       page.waitForResponse((r) => r.url().includes(COMPANY_PROFILE_PATH) && r.request().method() === "POST"),
       page.getByRole("button", { name: "Save company profile" }).click(),
@@ -138,7 +139,7 @@ test.describe("Company Profile — timezone persistence diagnostic", () => {
     await page.goto(COMPANY_PROFILE_PATH);
     await expect(page.getByLabel("Time zone")).toHaveValue("Asia/Singapore");
 
-    await page.getByLabel("Time zone").selectOption("Asia/Bangkok");
+    await selectTimezoneOption(page, "Time zone", "Asia/Bangkok");
     await Promise.all([
       page.waitForResponse((r) => r.url().includes(COMPANY_PROFILE_PATH) && r.request().method() === "POST"),
       page.getByRole("button", { name: "Save company profile" }).click(),
@@ -167,7 +168,7 @@ test.describe("Company Profile — timezone persistence diagnostic", () => {
     // Change three genuinely valid fields, then deliberately break a
     // fourth (Brand color) so the whole submission is rejected.
     await page.getByLabel("Legal company name").fill("New Name");
-    await page.getByLabel("Time zone").selectOption("Asia/Bangkok");
+    await selectTimezoneOption(page, "Time zone", "Asia/Bangkok");
     await selectCurrencyOption(page, "Currency", "EUR");
     await page.getByLabel("Brand color").fill("not-a-color");
 
@@ -408,7 +409,7 @@ test.describe("Company Profile — timezone persistence diagnostic", () => {
       expect(afterSuccess?.brandColor).toBe("#445566");
     });
 
-    test("CurrencySelect and the native Timezone select are also disabled while pending, re-enable after settlement, and the values chosen before submit persist correctly", async ({
+    test("CurrencySelect and TimezoneSelect are also disabled while pending, re-enable after settlement, and the values chosen before submit persist correctly", async ({
       page,
       context,
       baseURL,
@@ -417,7 +418,7 @@ test.describe("Company Profile — timezone persistence diagnostic", () => {
       await page.goto(COMPANY_PROFILE_PATH);
 
       await selectCurrencyOption(page, "Currency", "EUR");
-      await page.getByLabel("Time zone").selectOption("Asia/Bangkok");
+      await selectTimezoneOption(page, "Time zone", "Asia/Bangkok");
 
       const responsePromise = page.waitForResponse(
         (r) => r.url().includes(COMPANY_PROFILE_PATH) && r.request().method() === "POST",
@@ -606,7 +607,7 @@ test.describe("Company Profile — timezone persistence diagnostic", () => {
       expect(persisted?.legalName).toBe("Third Save");
     });
 
-    test("CurrencySelect and the native Timezone select participate in dirty/revert-to-clean the same as a plain field", async ({
+    test("CurrencySelect and TimezoneSelect participate in dirty/revert-to-clean the same as a plain field", async ({
       page,
       context,
       baseURL,
@@ -622,10 +623,10 @@ test.describe("Company Profile — timezone persistence diagnostic", () => {
       await selectCurrencyOption(page, "Currency", "USD");
       await expect.poll(() => isBeforeUnloadGuarded(page)).toBe(false);
 
-      await page.getByLabel("Time zone").selectOption("Asia/Bangkok");
+      await selectTimezoneOption(page, "Time zone", "Asia/Bangkok");
       await expect.poll(() => isBeforeUnloadGuarded(page)).toBe(true);
 
-      await page.getByLabel("Time zone").selectOption("Asia/Singapore");
+      await selectTimezoneOption(page, "Time zone", "Asia/Singapore");
       await expect.poll(() => isBeforeUnloadGuarded(page)).toBe(false);
     });
 
@@ -834,12 +835,12 @@ test.describe("Company Profile — timezone persistence diagnostic", () => {
       expect(persisted?.currency).toBe("USD");
     });
 
-    test("Timezone select: discard restores the current clean timezone", async ({ page, context, baseURL }) => {
+    test("TimezoneSelect: discard restores the current clean timezone", async ({ page, context, baseURL }) => {
       await injectTestSession(context, fixtures.owner, baseURL!);
       await page.goto(COMPANY_PROFILE_PATH);
 
       await expect(page.getByLabel("Time zone")).toHaveValue("Asia/Singapore");
-      await page.getByLabel("Time zone").selectOption("Asia/Bangkok");
+      await selectTimezoneOption(page, "Time zone", "Asia/Bangkok");
       await page.getByRole("button", { name: "Discard changes" }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Discard" }).click();
       await expect(page.getByLabel("Time zone")).toHaveValue("Asia/Singapore");

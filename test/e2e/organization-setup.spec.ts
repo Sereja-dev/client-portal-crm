@@ -2,6 +2,7 @@ import { test, expect, type BrowserContext, type Locator } from "@playwright/tes
 import { seedE2EFixtures, cleanupTestData, dbQuery, type TestFixtures } from "./fixtures";
 import { injectTestSession } from "../support/e2e-session";
 import { selectCurrencyOption } from "../support/select-currency-option";
+import { selectTimezoneOption } from "../support/select-timezone-option";
 
 /**
  * Customer Setup Wizard (Stage 6.2). Same session-injection pattern as
@@ -88,7 +89,7 @@ test.describe("Company Profile", () => {
     await page.getByLabel("Legal company name").fill("E2E Test Org LLC");
     await page.getByLabel("Country").fill("United States");
     await selectCurrencyOption(page, "Currency", "USD");
-    await page.getByLabel("Time zone").selectOption("America/New_York");
+    await selectTimezoneOption(page, "Time zone", "America/New_York");
     await Promise.all([
       page.waitForResponse((r) => r.url().includes("/settings/company") && r.request().method() === "POST"),
       page.getByRole("button", { name: "Save company profile" }).click(),
@@ -132,7 +133,7 @@ test.describe("Company Profile", () => {
       await page.getByLabel("Legal company name").fill("E2E Identity Org LLC");
       await page.getByLabel("Country").fill("United States");
       await selectCurrencyOption(page, "Currency", "USD");
-      await page.getByLabel("Time zone").selectOption("America/New_York");
+      await selectTimezoneOption(page, "Time zone", "America/New_York");
       await page.getByLabel("Support email").fill("support@e2e-identity.example.com");
       await page.getByLabel("Website").fill("https://e2e-identity.example.com");
       await page.getByLabel("Phone").fill("+1 555-0100");
@@ -172,7 +173,7 @@ test.describe("Company Profile", () => {
       await page.getByLabel("Legal company name").fill("E2E Invalid Field Org LLC");
       await page.getByLabel("Country").fill("United States");
       await selectCurrencyOption(page, "Currency", "USD");
-      await page.getByLabel("Time zone").selectOption("America/New_York");
+      await selectTimezoneOption(page, "Time zone", "America/New_York");
       await page.getByLabel("Website").fill("http://not-https.example.com");
 
       await page.getByRole("button", { name: "Save company profile" }).click();
@@ -190,7 +191,7 @@ test.describe("Company Profile", () => {
       await page.getByLabel("Legal company name").fill("E2E Member View Org LLC");
       await page.getByLabel("Country").fill("United States");
       await selectCurrencyOption(page, "Currency", "USD");
-      await page.getByLabel("Time zone").selectOption("America/New_York");
+      await selectTimezoneOption(page, "Time zone", "America/New_York");
       await page.getByLabel("Support email").fill("support@e2e-member-view.example.com");
       await Promise.all([
         page.waitForResponse((r) => r.url().includes("/settings/company") && r.request().method() === "POST"),
@@ -224,7 +225,7 @@ test.describe("Company Profile", () => {
       await page.getByLabel("Legal company name").fill(LONG_LEGAL_NAME);
       await page.getByLabel("Country").fill("United States");
       await selectCurrencyOption(page, "Currency", "USD");
-      await page.getByLabel("Time zone").selectOption("America/New_York");
+      await selectTimezoneOption(page, "Time zone", "America/New_York");
       await Promise.all([
         page.waitForResponse((r) => r.url().includes("/settings/company") && r.request().method() === "POST"),
         page.getByRole("button", { name: "Save company profile" }).click(),
