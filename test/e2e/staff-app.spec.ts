@@ -71,17 +71,19 @@ test("sidebar active navigation item uses the Light --accent token color", async
 });
 
 test("sidebar navigation reaches every staff section", async ({ page }) => {
-  // Sidebar Information Architecture — Clients/Team are still direct,
-  // single-destination top-level links (unchanged); Projects/Tasks
-  // (Work), Invoices (Finance), and Activity (Insights) now live inside a
-  // collapsible group and must be expanded (clicking their own <summary>,
-  // a real native <details> toggle) before their own link is visible/
-  // clickable. `group: null` marks the direct-link case.
+  // Navigation Regroup Slice 1 — Clients now has a second child
+  // (Requests) and Team moved under Settings, so neither is a direct,
+  // single-destination top-level link any more; both must be expanded
+  // like every other multi-child group below. Projects/Tasks (Work),
+  // Invoices (Finance), and Activity (Reports, renamed from Insights)
+  // were already inside a collapsible group and are unaffected by this
+  // change. `group: null` is unused now but kept as the documented
+  // direct-link case, in case a future slice reintroduces one.
   await page.goto("/dashboard");
   const nav = page.getByRole("navigation", { name: "Primary" });
 
   for (const [label, path, group] of [
-    ["Clients", "/clients", null],
+    ["Clients", "/clients", "Clients"],
     ["Projects", "/projects", "Work"],
     ["Tasks", "/tasks", "Work"],
     // exact: true -- "Invoices" is otherwise a substring match of the
@@ -90,8 +92,8 @@ test("sidebar navigation reaches every staff section", async ({ page }) => {
     // default non-exact name matching would also match, tripping strict
     // mode.
     ["Invoices", "/invoices", "Finance"],
-    ["Team", "/team", null],
-    ["Activity", "/activity", "Insights"],
+    ["Team", "/team", "Settings"],
+    ["Activity", "/activity", "Reports"],
   ] as const) {
     if (group) {
       await openSidebarGroup(nav, group);
