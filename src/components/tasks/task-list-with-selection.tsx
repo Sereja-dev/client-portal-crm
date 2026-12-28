@@ -141,14 +141,33 @@ export function TaskListWithSelection({
                   </TableCell>
                   <TableCell dense>
                     <span className={overdue ? "text-danger font-medium" : undefined}>
-                      {task.dueDate ? formatDateOnlyForDisplay(task.dueDate) : "—"}
+                      {/* Contracts hydration fix (see contract-list-with-
+                          selection.tsx's own identical comment) — this
+                          component both server-renders and hydrates, so an
+                          omitted (environment-default) locale can genuinely
+                          differ between the Node SSR process and the
+                          visiting browser, producing a real React hydration
+                          mismatch (confirmed here: SSR "06.01.2020" vs. the
+                          browser's own first paint "1/6/2020" for the
+                          identical date). Pinning "en-US" explicitly makes
+                          both renders byte-identical; the calendar day
+                          itself (already zone-independent via
+                          formatDateOnlyForDisplay's own UTC pin) is
+                          unchanged. */}
+                      {task.dueDate ? formatDateOnlyForDisplay(task.dueDate, "en-US") : "—"}
                       {overdue ? " · Overdue" : ""}
                     </span>
                   </TableCell>
                   <TableCell dense>
-                    {task.completedAt ? task.completedAt.toLocaleDateString() : "—"}
+                    {/* Same hydration fix, applied to this real timestamp
+                        field — only the locale (digit/word order) is
+                        pinned; no timeZone override is added, so this
+                        still displays in whichever offset
+                        toLocaleDateString already used (the runtime's own
+                        local time), exactly as before. */}
+                    {task.completedAt ? task.completedAt.toLocaleDateString("en-US") : "—"}
                   </TableCell>
-                  <TableCell dense>{task.createdAt.toLocaleDateString()}</TableCell>
+                  <TableCell dense>{task.createdAt.toLocaleDateString("en-US")}</TableCell>
                   <TableCell dense align="right">
                     {/* gap-4 → gap-3: matches this table's own `dense` padding
                         reduction above — a few px less space between the
@@ -215,17 +234,19 @@ export function TaskListWithSelection({
               <RecordCardField
                 label="Due date"
                 value={
+                  // Contracts hydration fix — see the desktop table's own
+                  // identical comment above for the full rationale.
                   <span className={overdue ? "text-danger font-medium" : undefined}>
-                    {task.dueDate ? formatDateOnlyForDisplay(task.dueDate) : "—"}
+                    {task.dueDate ? formatDateOnlyForDisplay(task.dueDate, "en-US") : "—"}
                     {overdue ? " · Overdue" : ""}
                   </span>
                 }
               />
               <RecordCardField
                 label="Completed"
-                value={task.completedAt ? task.completedAt.toLocaleDateString() : "—"}
+                value={task.completedAt ? task.completedAt.toLocaleDateString("en-US") : "—"}
               />
-              <RecordCardField label="Created" value={task.createdAt.toLocaleDateString()} />
+              <RecordCardField label="Created" value={task.createdAt.toLocaleDateString("en-US")} />
               <RecordCardActions>
                 <TaskQuickLogButton
                   taskId={task.id}

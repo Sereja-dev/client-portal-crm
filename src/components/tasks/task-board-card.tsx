@@ -89,7 +89,17 @@ export function TaskBoardCard({
 
       {task.dueDate && (
         <p className={`mt-1 text-xs ${overdue ? "text-danger font-medium" : "text-text-secondary"}`}>
-          Due {formatDateOnlyForDisplay(task.dueDate)}
+          {/* Contracts hydration fix (see contract-list-with-selection.tsx's
+              own identical comment, and task-list-with-selection.tsx's own
+              mirror of it) — this card is a "use client" component that
+              both server-renders and hydrates on /tasks?view=board, the
+              same route and surface as the List view, with the identical
+              exposure: an omitted locale can resolve differently between
+              the Node SSR process and the visiting browser. Pinning
+              "en-US" explicitly makes both renders byte-identical; the
+              calendar day itself is unchanged (formatDateOnlyForDisplay's
+              own UTC pin is untouched). */}
+          Due {formatDateOnlyForDisplay(task.dueDate, "en-US")}
           {overdue ? " · Overdue" : ""}
         </p>
       )}

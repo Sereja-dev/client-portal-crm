@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect, type BrowserContext } from "@playwright/test";
 import { seedE2EFixtures, cleanupTestData, dbQuery, type TestFixtures } from "./fixtures";
 import { injectTestSession } from "../support/e2e-session";
 
@@ -29,29 +29,34 @@ import { injectTestSession } from "../support/e2e-session";
  * tests instead prove each of the fixed surfaces below actually wires
  * into that already-safe helper.
  *
- * Locale-consistency correction (confirmed pre-existing, environment-
- * dependent failure, investigated and fixed as its own narrow slice) —
- * `expectedText(d)` computes that exact expression in the Node.js
- * test-runner process, matching every surface below except one. On a
- * developer machine whose shell `LANG` resolves Node's own default
- * `Intl` locale to something other than Playwright's bundled Chromium's
- * own internal default (observed here: the shell's `LANG=ru_RU.UTF-8`
- * resolves Node to "ru-RU", formatting "06.01.2020", while Chromium
- * resolves its own unrelated default to "en-US", formatting "1/6/2020"
- * — both the exact same calendar day, UTC-pinned, never a drift), these
- * two engines' `undefined`-locale resolution can genuinely differ. For
- * every Server-Component surface below, that does not matter: the date
- * text is rendered exactly once, server-side, and never recomputed —
- * the browser only ever displays what Node already formatted, so
- * `expectedText`'s own Node-side computation always matches. The one
- * exception is the Tasks list (`TaskListWithSelection`, a genuine "use
- * client" component for its real row-selection state): React hydrates
- * it in the browser, which re-executes `formatDateOnlyForDisplay` there
- * too, and hydration reconciliation patches that one text node to the
- * browser's own locale-formatted output — exactly what a real end
- * user's own browser would show. `expectedTextInBrowser(page, d)` below
- * evaluates the identical expression inside that same browser page
- * instead, and is used only for that one surface's own assertion.
+ * Locale-consistency correction, superseded by the real production fix
+ * — `expectedText(d)` computes that exact expression in the Node.js
+ * test-runner process, matching every surface below. A prior revision
+ * of this file instead evaluated the Tasks list's own expectation
+ * inside the browser (`expectedTextInBrowser`), because the Tasks list
+ * (`TaskListWithSelection`, a genuine "use client" component for its
+ * real row-selection state) hydrates in the browser, which re-executes
+ * `formatDateOnlyForDisplay` there too — and an omitted locale resolves
+ * to each JS engine's own ambient default, which can genuinely differ
+ * between the Node.js test-runner process and the browser (observed:
+ * Node → "ru-RU" → "06.01.2020"; Chromium → its own unrelated default
+ * "en-US" → "1/6/2020" — the exact same calendar day, UTC-pinned, never
+ * a drift, but a real, confirmed React hydration mismatch — minified
+ * error #418 — every time those two ambient defaults disagreed). That
+ * was a test-only workaround for a genuine production defect; the
+ * actual fix (see task-list-with-selection.tsx/task-board-card.tsx's
+ * own "Contracts hydration fix" comments, mirroring the existing,
+ * already-proven convention in contract-list-with-selection.tsx) pins
+ * an explicit "en-US" locale at every Tasks-list date call site, so
+ * both the server and the browser now always render the identical
+ * text regardless of either engine's own ambient locale. The Tasks list
+ * therefore no longer needs a browser-side expectation at all — its own
+ * dedicated regression suite, test/e2e/task-list-hydration.spec.ts,
+ * proves the hydration mismatch itself is gone (including under browser
+ * locales/timezones deliberately forced away from the host machine's
+ * own ambient settings); this file's own Task-list test below simply
+ * asserts the same deterministic, explicit "en-US" string production
+ * now always produces, computed independently of any ambient locale.
  */
 
 async function actAsStaff(context: BrowserContext, baseURL: string, user: { id: string; email: string }, organizationId: string): Promise<void> {
@@ -95,21 +100,6 @@ const FUTURE_DATE_ONLY = new Date("2099-06-15T00:00:00.000Z");
 
 const expectedText = (d: Date) => d.toLocaleDateString(undefined, { timeZone: "UTC" });
 
-/**
- * For the Tasks list specifically (the one surface whose date text is
- * recomputed in the browser after hydration — see this file's own
- * header comment): the exact same expression, independently evaluated
- * inside the real page under test rather than in the Node.js
- * test-runner process, never derived from the page's own already-
- * rendered text.
- */
-async function expectedTextInBrowser(page: Page, d: Date): Promise<string> {
-  return page.evaluate(
-    (iso) => new Date(iso).toLocaleDateString(undefined, { timeZone: "UTC" }),
-    d.toISOString(),
-  );
-}
-
 test.describe("Task.dueDate — no calendar-day drift", () => {
   let taskId: string;
 
@@ -145,7 +135,13 @@ test.describe("Task.dueDate — no calendar-day drift", () => {
     await page.goto("/tasks");
     const row = page.getByRole("row", { name: /Date Drift Fixture Task/ });
     // The due cell reads "<date> · Overdue" for a past due date, so match the date within it (not the whole cell text).
-    await expect(row).toContainText(await expectedTextInBrowser(page, PAST_DATE_ONLY));
+    // Tasks List Hydration Fix — this surface now pins an explicit
+    // "en-US" locale (see task-list-with-selection.tsx's own "Contracts
+    // hydration fix" comment), so the expectation is computed the same
+    // deterministic way regardless of any ambient locale — never the
+    // environment-dependent `expectedText` used above, and never the
+    // browser-side workaround this test previously needed.
+    await expect(row).toContainText(PAST_DATE_ONLY.toLocaleDateString("en-US", { timeZone: "UTC" }));
   });
 
   test("a null dueDate still renders the existing empty-state dash on the Task list", async ({ page }) => {
