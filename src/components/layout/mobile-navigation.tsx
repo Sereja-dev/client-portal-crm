@@ -33,11 +33,16 @@ import {
  * as calling it once — there is still exactly one authorization source
  * (the flags themselves), never two.
  *
- * Four of `buildSidebarGroups`' own ten groups (Home, Clients, Work,
- * Finance) become direct bottom-nav items; the remaining six (Sales,
- * Documents, Support, Insights, Team, Settings) render inside the "More"
- * drawer — see mobile-nav.ts for the exact derivation. No second,
- * hardcoded mobile route tree exists anywhere in this file.
+ * Four of `buildSidebarGroups`' own eight groups (Home, Clients, Work,
+ * Finance) become direct bottom-nav items; the remaining four (Sales,
+ * Documents, Reports, Settings) render inside the "More" drawer in full —
+ * see mobile-nav.ts for the exact derivation. Navigation Regroup Slice 1:
+ * Clients' own non-promoted remainder (Requests) is ALSO surfaced inside
+ * the drawer, under Clients' own existing label, since its bottom-nav tab
+ * only ever links to Clients' own first child (/clients) — see
+ * `buildMoreDrawerGroups`'s own doc comment for why Clients specifically
+ * needs this and Home/Work/Finance do not. No second, hardcoded mobile
+ * route tree exists anywhere in this file.
  *
  * Mobile Header Compacting — the More drawer's own account section
  * (bottom of its content, below the nav groups) is now mobile's identity/

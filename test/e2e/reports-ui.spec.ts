@@ -75,13 +75,14 @@ test.describe("OWNER", () => {
     await actAsMember(context, baseURL!, fixtures.owner, fixtures.orgA.id);
   });
 
-  test("Reports link is visible in the sidebar, immediately after Analytics, and navigates to /reports", async ({ page }) => {
+  test("Reports link is visible in the sidebar, immediately before Analytics (approved order), and navigates to /reports", async ({ page }) => {
     await page.goto("/dashboard");
     const nav = page.getByRole("navigation", { name: "Primary" });
-    // Sidebar Information Architecture — Analytics and Reports now live
-    // together inside the Insights group (a native <details>/<summary>
-    // disclosure); both are visible together once it's open.
-    await openSidebarGroup(nav, "Insights");
+    // Navigation Regroup Slice 1 — Reports and Analytics now live together
+    // inside the Reports group (renamed from Insights; a native
+    // <details>/<summary> disclosure), Reports promoted to its first
+    // child; both are visible together once it's open.
+    await openSidebarGroup(nav, "Reports");
     await expect(nav.getByRole("link", { name: "Analytics" })).toBeVisible();
     await nav.getByRole("link", { name: "Reports" }).click();
     await expect(page).toHaveURL(/\/reports/);
@@ -149,9 +150,9 @@ test.describe("ADMIN", () => {
     await actAsMember(context, baseURL!, fixtures.admin, fixtures.orgA.id);
     await page.goto("/dashboard");
     const nav = page.getByRole("navigation", { name: "Primary" });
-    // Sidebar Information Architecture — Reports now lives inside the
-    // Insights group (a native <details>/<summary> disclosure).
-    await openSidebarGroup(nav, "Insights");
+    // Navigation Regroup Slice 1 — Reports now lives inside the Reports
+    // group (renamed from Insights; a native <details>/<summary> disclosure).
+    await openSidebarGroup(nav, "Reports");
     await expect(nav.getByRole("link", { name: "Reports" })).toBeVisible();
     await page.goto("/reports");
     await expect(page.getByRole("heading", { name: "Reports", level: 1 })).toBeVisible();

@@ -1,5 +1,5 @@
 import { test, expect, type BrowserContext } from "@playwright/test";
-import { seedE2EFixtures, cleanupTestData, dbQuery, openSidebarGroup, type TestFixtures } from "./fixtures";
+import { seedE2EFixtures, cleanupTestData, dbQuery, type TestFixtures } from "./fixtures";
 import { injectTestSession } from "../support/e2e-session";
 
 /**
@@ -78,14 +78,15 @@ test.describe("OWNER", () => {
     await clearSubscription(fixtures.orgA.id);
   });
 
-  test("Billing link is visible in the sidebar and navigates to the Billing page", async ({ page }) => {
+  test("Billing is reachable through the account menu and navigates to the Billing page", async ({ page }) => {
     await page.goto("/dashboard");
-    const nav = page.getByRole("navigation", { name: "Primary" });
-    // Sidebar Information Architecture — Billing now lives inside the
-    // Finance group (a native <details>/<summary> disclosure), not
-    // Settings (locked spec §7/§I).
-    await openSidebarGroup(nav, "Finance");
-    await nav.getByRole("link", { name: "Billing" }).click();
+    // Navigation Regroup Slice 1 — Billing was removed from the primary
+    // Sidebar's Finance group entirely (approved decision; not restored
+    // here). It remains reachable through the account menu (and,
+    // separately, SettingsNav — see section-navigation.spec.ts), which is
+    // the real navigation path this test now exercises.
+    await page.getByRole("button", { name: "Account menu" }).click();
+    await page.getByRole("menuitem", { name: "Billing" }).click();
     await expect(page).toHaveURL(/\/settings\/billing/);
     await expect(page.getByRole("heading", { name: "Billing", level: 1 })).toBeVisible();
   });

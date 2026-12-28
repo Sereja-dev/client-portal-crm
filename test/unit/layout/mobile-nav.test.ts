@@ -58,21 +58,21 @@ describe("buildMobileBottomNavItems", () => {
     expect(work.matchHrefs).toEqual(["/projects", "/tasks", "/time", "/calendar"]);
   });
 
-  it("Finance's matchHrefs are exactly /finance, /invoices, /recurring-invoices, /settings/billing", () => {
+  it("Finance's matchHrefs are exactly /finance, /invoices, /recurring-invoices (Billing removed)", () => {
     const items = buildMobileBottomNavItems(buildSidebarGroups(flags()));
     const finance = items.find((i) => i.key === "finance")!;
-    expect(finance.matchHrefs).toEqual(["/finance", "/invoices", "/recurring-invoices", "/settings/billing"]);
+    expect(finance.matchHrefs).toEqual(["/finance", "/invoices", "/recurring-invoices"]);
   });
 
-  it("Clients' matchHrefs are exactly /clients", () => {
+  it("Clients' matchHrefs are exactly /clients, /requests — Requests moved here from the removed Support group", () => {
     const items = buildMobileBottomNavItems(buildSidebarGroups(flags()));
-    expect(items.find((i) => i.key === "clients")!.matchHrefs).toEqual(["/clients"]);
+    expect(items.find((i) => i.key === "clients")!.matchHrefs).toEqual(["/clients", "/requests"]);
   });
 
-  it("Finance drops Recurring Invoices from matchHrefs when recurringInvoicesManage is false, without losing the item itself", () => {
+  it("Finance drops Recurring from matchHrefs when recurringInvoicesManage is false, without losing the item itself", () => {
     const items = buildMobileBottomNavItems(buildSidebarGroups(flags({ recurringInvoicesManage: false })));
     const finance = items.find((i) => i.key === "finance")!;
-    expect(finance.matchHrefs).toEqual(["/finance", "/invoices", "/settings/billing"]);
+    expect(finance.matchHrefs).toEqual(["/finance", "/invoices"]);
   });
 
   it("every item carries its own group's real icon function", () => {
@@ -84,23 +84,37 @@ describe("buildMobileBottomNavItems", () => {
 });
 
 describe("buildMoreDrawerGroups", () => {
-  it("contains exactly Sales/Documents/Support/Insights/Team/Settings, in GROUP_SOURCE's own order", () => {
+  it("contains exactly Sales/Documents/Reports/Settings (fully), plus Clients (partial remainder only), in GROUP_SOURCE's own order", () => {
     const groups = buildSidebarGroups(flags());
     const more = buildMoreDrawerGroups(groups);
-    expect(more.map((g) => g.key)).toEqual(["sales", "documents", "support", "insights", "team", "settings"]);
+    expect(more.map((g) => g.key)).toEqual(["sales", "clients", "documents", "reports", "settings"]);
   });
 
-  it("never includes any of the four promoted bottom-nav groups", () => {
+  it("Home/Work/Finance (the other three promoted groups) never appear at all — only their non-promoted children would ever be missing, and this slice adds none to them", () => {
     const more = buildMoreDrawerGroups(buildSidebarGroups(flags()));
-    for (const key of MOBILE_BOTTOM_NAV_GROUP_KEYS) {
+    for (const key of ["home", "work", "finance"]) {
       expect(more.some((g) => g.key === key)).toBe(false);
     }
   });
 
+  it("Navigation Regroup Slice 1 — Clients IS present in the More drawer, but only with its non-promoted remainder (Requests); its own already-promoted /clients destination is not duplicated here", () => {
+    const more = buildMoreDrawerGroups(buildSidebarGroups(flags()));
+    const clients = more.find((g) => g.key === "clients")!;
+    expect(clients).toBeDefined();
+    expect(clients.links.map((l) => l.href)).toEqual(["/requests"]);
+    expect(clients.label).toBe("Clients");
+  });
+
+  it("Settings contains both Settings and Team (Team is no longer excluded as its own promoted group — it never was promoted)", () => {
+    const more = buildMoreDrawerGroups(buildSidebarGroups(flags()));
+    const settings = more.find((g) => g.key === "settings")!;
+    expect(settings.links.map((l) => l.href)).toEqual(["/settings/notifications", "/team"]);
+  });
+
   it("a permission-hidden child remains hidden inside the More drawer too (same source, same filtering)", () => {
     const more = buildMoreDrawerGroups(buildSidebarGroups(flags({ analyticsView: false, reportsView: false })));
-    const insights = more.find((g) => g.key === "insights")!;
-    expect(insights.links.map((l) => l.href)).toEqual(["/activity"]);
+    const reports = more.find((g) => g.key === "reports")!;
+    expect(reports.links.map((l) => l.href)).toEqual(["/activity"]);
   });
 });
 
@@ -116,16 +130,24 @@ describe("computeActiveMobileNavKey", () => {
     expect(computeActiveMobileNavKey("/clients/11111111-1111-1111-1111-111111111111", items)).toBe("clients");
   });
 
+  it("Navigation Regroup Slice 1 — /requests -> clients too (Requests is now Clients' second child; the bottom-nav tab's own direct destination stays /clients, but the tab shows active on Requests as well, via matchHrefs)", () => {
+    expect(computeActiveMobileNavKey("/requests", items)).toBe("clients");
+  });
+
   it("/projects, /tasks, /time, /calendar -> work", () => {
     for (const path of ["/projects", "/tasks", "/time", "/calendar"]) {
       expect(computeActiveMobileNavKey(path, items)).toBe("work");
     }
   });
 
-  it("/finance, /invoices, /recurring-invoices, /settings/billing -> finance", () => {
-    for (const path of ["/finance", "/invoices", "/recurring-invoices", "/settings/billing"]) {
+  it("/finance, /invoices, /recurring-invoices -> finance", () => {
+    for (const path of ["/finance", "/invoices", "/recurring-invoices"]) {
       expect(computeActiveMobileNavKey(path, items)).toBe("finance");
     }
+  });
+
+  it("Navigation Regroup Slice 1 — /settings/billing -> more (Billing removed from Finance; it is not one of Finance's matchHrefs any more)", () => {
+    expect(computeActiveMobileNavKey("/settings/billing", items)).toBe(MOBILE_MORE_KEY);
   });
 
   it("/quotes -> more (Quotes belongs to Sales in GROUP_SOURCE, not Finance — never reassigned here)", () => {

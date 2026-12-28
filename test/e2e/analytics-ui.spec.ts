@@ -49,9 +49,9 @@ test.describe("OWNER", () => {
   test("Analytics link is visible in the sidebar and navigates to the Analytics page", async ({ page }) => {
     await page.goto("/dashboard");
     const nav = page.getByRole("navigation", { name: "Primary" });
-    // Sidebar Information Architecture — Analytics now lives inside the
-    // Insights group (a native <details>/<summary> disclosure).
-    await openSidebarGroup(nav, "Insights");
+    // Navigation Regroup Slice 1 — Analytics now lives inside the Reports
+    // group (renamed from Insights; a native <details>/<summary> disclosure).
+    await openSidebarGroup(nav, "Reports");
     await nav.getByRole("link", { name: "Analytics" }).click();
     await expect(page).toHaveURL(/\/analytics/);
     await expect(page.getByRole("heading", { name: "Analytics", level: 1 })).toBeVisible();

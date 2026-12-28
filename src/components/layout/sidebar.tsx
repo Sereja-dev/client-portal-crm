@@ -11,9 +11,7 @@ import {
   WorkIcon,
   FinanceIcon,
   DocumentsIcon,
-  SupportIcon,
   InsightsIcon,
-  TeamIcon,
   SettingsGroupIcon,
   ChevronDownIcon,
   type IconProps,
@@ -32,6 +30,30 @@ import {
  * independent authorization decision. Every gated route's own page/Server
  * Action still independently re-verifies the same permission server-side,
  * unchanged; hiding a link here remains discoverability only.
+ *
+ * Navigation Regroup Slice 1 (primary navigation only — the Settings page's
+ * own 17-item flat row is a separate, later slice). Approved changes from
+ * the prior 10-group structure, each presentation-only — no route, gate, or
+ * Server Action touched by any of them:
+ *  - Requests moves from its own standalone "Support" group into Clients;
+ *    Support no longer exists as a group.
+ *  - "Insights" is renamed "Reports", with its own Reports child promoted
+ *    first (Reports, Analytics, Activity) — same three routes, same gates.
+ *  - "Team" is no longer a standalone top-level group; it becomes Settings'
+ *    second child, alongside the existing Settings destination. /team's own
+ *    nested /team/permissions page is unaffected (unlinked from the primary
+ *    Sidebar before this change too, and still reachable only from inside
+ *    /team itself) — see isActive's own prefix semantics for why it still
+ *    correctly resolves Settings as /team/permissions' active group.
+ *  - Billing is removed from Finance. It remains reachable via SettingsNav
+ *    and the account menu (both unchanged); visiting /settings/billing now
+ *    activates Settings via computeActiveGroupKey's existing /settings/*
+ *    fallback, the same tier every other un-cross-linked /settings/* page
+ *    already uses — not a new mechanism.
+ *  - Recurring Invoices' own Sidebar label shortens to "Recurring" (href
+ *    and its recurringInvoicesManage gate are both unchanged).
+ *  - Documents (Contracts, Contract Templates, Files, Accepted documents)
+ *    is unchanged — both cross-linked items are explicitly preserved.
  */
 type SidebarChildLink = {
   href: string;
@@ -61,7 +83,18 @@ const GROUP_SOURCE: readonly SidebarGroupSource[] = [
       { href: "/quotes", label: "Quotes" },
     ],
   },
-  { key: "clients", label: "Clients", icon: ClientsIcon, children: [{ href: "/clients", label: "Clients" }] },
+  {
+    key: "clients",
+    label: "Clients",
+    icon: ClientsIcon,
+    children: [
+      { href: "/clients", label: "Clients" },
+      // Navigation Regroup Slice 1 — moved here from the now-removed
+      // standalone "Support" group; same route, same unconditional
+      // visibility, no new permission.
+      { href: "/requests", label: "Requests" },
+    ],
+  },
   {
     key: "work",
     label: "Work",
@@ -87,15 +120,12 @@ const GROUP_SOURCE: readonly SidebarGroupSource[] = [
       { href: "/invoices", label: "Invoices" },
       // Recurring Invoices Phase 2A — same recurringInvoicesManage gate as
       // before, just relocated from a standalone conditional array entry
-      // onto this group's own child list.
-      { href: "/recurring-invoices", label: "Recurring Invoices", visible: (f) => f.recurringInvoicesManage },
-      // Billing placement (read-only audit §I): SaaS subscription/account
-      // administration is still fundamentally "money," grouped with the
-      // org's other financial destinations rather than under Settings.
-      // SettingsNav (src/components/settings/settings-nav.tsx) is
-      // unchanged and still lists Billing among Settings' own pages too —
-      // this is deliberately not an either/or.
-      { href: "/settings/billing", label: "Billing" },
+      // onto this group's own child list. Navigation Regroup Slice 1
+      // shortens the label to "Recurring" — href and gate unchanged.
+      { href: "/recurring-invoices", label: "Recurring", visible: (f) => f.recurringInvoicesManage },
+      // Navigation Regroup Slice 1 — Billing removed from this group (it
+      // remains reachable via SettingsNav and the account menu, both
+      // unchanged; see this file's own top-level doc comment).
     ],
   },
   {
@@ -129,20 +159,15 @@ const GROUP_SOURCE: readonly SidebarGroupSource[] = [
     ],
   },
   {
-    key: "support",
-    label: "Support",
-    icon: SupportIcon,
-    // Client Requests/Tickets — the existing, real route that best matches
-    // "Support" (read-only audit §K). No new route created.
-    children: [{ href: "/requests", label: "Requests" }],
-  },
-  {
-    key: "insights",
-    label: "Insights",
+    // Navigation Regroup Slice 1 — renamed from "insights"/"Insights" to
+    // "reports"/"Reports"; same three routes and gates, Reports itself
+    // promoted to first child (previously Analytics, Reports, Activity).
+    key: "reports",
+    label: "Reports",
     icon: InsightsIcon,
     children: [
-      { href: "/analytics", label: "Analytics", visible: (f) => f.analyticsView },
       { href: "/reports", label: "Reports", visible: (f) => f.reportsView },
+      { href: "/analytics", label: "Analytics", visible: (f) => f.analyticsView },
       // Activity placement (read-only audit §J): a cross-object audit
       // feed, not a daily-use work destination — grouped with Analytics/
       // Reports, matching the existing PermissionGroup catalog's own
@@ -152,14 +177,22 @@ const GROUP_SOURCE: readonly SidebarGroupSource[] = [
       { href: "/activity", label: "Activity" },
     ],
   },
-  { key: "team", label: "Team", icon: TeamIcon, children: [{ href: "/team", label: "Team" }] },
   {
     key: "settings",
     label: "Settings",
     icon: SettingsGroupIcon,
-    // Unchanged destination (/settings/notifications) — SettingsNav
-    // remains the real in-section nav for every other /settings/* page.
-    children: [{ href: "/settings/notifications", label: "Settings" }],
+    children: [
+      // Unchanged destination (/settings/notifications) — SettingsNav
+      // remains the real in-section nav for every other /settings/* page.
+      { href: "/settings/notifications", label: "Settings" },
+      // Navigation Regroup Slice 1 — Team is no longer a standalone
+      // top-level group; it moves here as Settings' second child. Same
+      // route, same unconditional visibility. /team/permissions has no
+      // Sidebar entry of its own (unchanged from before this slice) but
+      // still resolves to this same Settings group via isActive's
+      // existing "/team" + "/" prefix match.
+      { href: "/team", label: "Team" },
+    ],
   },
 ];
 
