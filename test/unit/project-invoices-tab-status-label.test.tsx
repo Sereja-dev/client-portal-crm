@@ -12,6 +12,25 @@ import type { ProjectInvoiceRow } from "@/app/(dashboard)/projects/[id]/profile-
 // test behavior depends on this being a stub.
 vi.mock("@/app/(dashboard)/projects/[id]/profile-query", () => ({ PROJECT_TAB_ROW_BOUND: 20 }));
 
+// F1.1 follow-up — a passthrough spy on the real formatter (never a
+// fake implementation: `mockImplementation(actual.formatDateOnlyForDisplay)`
+// delegates to it, so every other assertion in this file still sees its
+// true return value). Lets one test assert the component actually
+// calls this canonical, UTC-safe formatter for issueDate/dueDate — the
+// only way to detect a future regression that bypasses it (e.g.
+// reverts to a bare, unpinned `date.toLocaleDateString()`) in every
+// environment, including a CI runner whose own ambient timezone
+// already happens to be UTC, where a literal-string comparison alone
+// would not notice the dropped UTC pin (see
+// date-only-timezone-isolation.test.ts's own header comment for the
+// full rationale).
+const { formatDateOnlyForDisplaySpy } = vi.hoisted(() => ({ formatDateOnlyForDisplaySpy: vi.fn() }));
+vi.mock("@/lib/invoices/date-only", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/invoices/date-only")>();
+  formatDateOnlyForDisplaySpy.mockImplementation(actual.formatDateOnlyForDisplay);
+  return { ...actual, formatDateOnlyForDisplay: formatDateOnlyForDisplaySpy };
+});
+
 const { ProjectInvoicesTab } = await import("@/app/(dashboard)/projects/[id]/project-invoices-tab");
 
 /**
@@ -289,5 +308,18 @@ describe("ProjectInvoicesTab — draft creation date vs. document issue date (F1
     const createdAt = new Date("2026-01-06T23:30:00.000Z"); // near UTC midnight
     const html = renderTab([invoiceRow({ status: "DRAFT", createdAt })]);
     expect(html).toContain(createdDate(createdAt));
+  });
+
+  it("calls the real, canonical formatDateOnlyForDisplay — with its UTC-safe timeZone option and explicit en-US locale — for both issueDate and dueDate, never a bypassing reimplementation", () => {
+    formatDateOnlyForDisplaySpy.mockClear();
+    const issueDate = new Date("2026-08-21T00:00:00.000Z");
+    const dueDate = new Date("2026-09-21T00:00:00.000Z");
+    renderTab([invoiceRow({ status: "SENT", issueDate, dueDate })]);
+    // A future regression that reverted to an inline, unpinned
+    // `date.toLocaleDateString()` call would simply never invoke this
+    // spy — failing here regardless of the test machine's own ambient
+    // locale or timezone, unlike a literal-string comparison alone.
+    expect(formatDateOnlyForDisplaySpy).toHaveBeenCalledWith(issueDate, "en-US");
+    expect(formatDateOnlyForDisplaySpy).toHaveBeenCalledWith(dueDate, "en-US");
   });
 });
