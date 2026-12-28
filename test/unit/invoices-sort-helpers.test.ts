@@ -6,6 +6,8 @@ import {
   INVOICE_QUICK_FILTERS,
   INVOICE_SORT_FIELDS,
 } from "@/app/(dashboard)/invoices/query";
+import { formatInvoiceStatusLabel } from "@/lib/invoices/status-label";
+import { INVOICE_STATUSES } from "@/lib/validation/invoice";
 
 /**
  * Tables Improvement Slice A — the Invoice-specific sort/URL helpers
@@ -64,8 +66,13 @@ describe("nextInvoiceSortCombined", () => {
 });
 
 describe("INVOICE_QUICK_FILTERS", () => {
-  it("exposes exactly the four locked chips, in order: Draft, Sent, Overdue, Paid", () => {
-    expect(INVOICE_QUICK_FILTERS.map((f) => f.label)).toEqual(["Draft", "Sent", "Overdue", "Paid"]);
+  it("exposes exactly the four locked chips, in order: Draft, Issued, Overdue, Paid", () => {
+    // Financial Consistency Slice F1 — the SENT chip's own label now reads
+    // "Issued" (via formatInvoiceStatusLabel), matching the Status
+    // dropdown's canonical invoice terminology instead of a second,
+    // independently hard-coded "Sent" string. Its `status` value below is
+    // completely unchanged.
+    expect(INVOICE_QUICK_FILTERS.map((f) => f.label)).toEqual(["Draft", "Issued", "Overdue", "Paid"]);
   });
 
   it("each chip maps to exactly the matching persisted InvoiceStatus value — never a reinterpreted/derived concept", () => {
@@ -74,5 +81,27 @@ describe("INVOICE_QUICK_FILTERS", () => {
 
   it("CANCELLED is never a quick-filter chip — it stays Status-dropdown-only, per the locked spec", () => {
     expect(INVOICE_QUICK_FILTERS.some((f) => f.status === "CANCELLED")).toBe(false);
+  });
+
+  it("Financial Consistency Slice F1 — every chip's own label is exactly formatInvoiceStatusLabel(status), the same canonical formatter the Status dropdown on this same page already uses — dropdown and chips can never drift into inconsistent terminology", () => {
+    for (const filter of INVOICE_QUICK_FILTERS) {
+      expect(filter.label).toBe(formatInvoiceStatusLabel(filter.status));
+    }
+  });
+
+  it("Financial Consistency Slice F1 — clicking the Issued chip still builds an href that applies the real, internal status=SENT filter; the label change never touched the filter identifier, the query parameter, or the set of matching invoices", () => {
+    const issuedFilter = INVOICE_QUICK_FILTERS.find((f) => f.label === "Issued")!;
+    expect(issuedFilter.status).toBe("SENT");
+    const href = buildInvoicesHref({ status: issuedFilter.status });
+    expect(href).toBe("/invoices?status=SENT");
+  });
+
+  it("the Status dropdown's own full option set (every INVOICE_STATUSES value) uses the identical canonical label for SENT as the quick filter — never a second, drifted vocabulary", () => {
+    const dropdownSentLabel = INVOICE_STATUSES.map((status) => formatInvoiceStatusLabel(status)).find(
+      (_, i) => INVOICE_STATUSES[i] === "SENT",
+    );
+    const chipSentLabel = INVOICE_QUICK_FILTERS.find((f) => f.status === "SENT")!.label;
+    expect(dropdownSentLabel).toBe("Issued");
+    expect(chipSentLabel).toBe(dropdownSentLabel);
   });
 });

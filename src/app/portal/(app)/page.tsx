@@ -9,6 +9,7 @@ import { isPortalWelcomeEligible } from "@/components/portal/portal-welcome-elig
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
 import { formatCurrency } from "@/lib/format";
+import { formatInvoiceStatusLabel } from "@/lib/invoices/status-label";
 
 const OVERVIEW_HEADING_ID = "portal-overview-heading";
 
@@ -128,7 +129,7 @@ export default async function PortalOverviewPage() {
                     <span className="text-text-muted text-sm">
                       {formatCurrency(invoice.amount, invoice.currency)}
                     </span>
-                    <StatusBadge status={invoice.status} />
+                    <StatusBadge status={invoice.status} label={formatInvoiceStatusLabel(invoice.status)} />
                   </div>
                 </li>
               ))}

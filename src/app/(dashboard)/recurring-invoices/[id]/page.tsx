@@ -8,6 +8,7 @@ import { isRecurringInvoiceDueToday } from "@/lib/recurring-invoices/generate";
 import { composeInvoiceNumberCandidate } from "@/lib/recurring-invoices/numbering";
 import { formatDateOnlyForDisplay } from "@/lib/invoices/date-only";
 import { formatInvoiceCurrencyAmount } from "@/lib/invoices/currencies";
+import { formatInvoiceStatusLabel } from "@/lib/invoices/status-label";
 import { formatStatusLabel } from "@/lib/format";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
@@ -230,7 +231,7 @@ export default async function RecurringInvoiceDetailPage({ params }: { params: P
                   <TableCell>{formatDateOnlyForDisplay(invoice.issueDate)}</TableCell>
                   <TableCell>{invoice.dueDate ? formatDateOnlyForDisplay(invoice.dueDate) : "—"}</TableCell>
                   <TableCell>
-                    <StatusBadge status={invoice.status} />
+                    <StatusBadge status={invoice.status} label={formatInvoiceStatusLabel(invoice.status)} />
                   </TableCell>
                   <TableCell align="right">{formatInvoiceCurrencyAmount(invoice.amount.toString(), invoice.currency) ?? invoice.amount.toString()}</TableCell>
                 </TableRow>

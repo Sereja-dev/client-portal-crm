@@ -229,8 +229,12 @@ test.describe("Portal outstanding amount is shown per currency", () => {
       await expect(card).toContainText(/USD\s1,234,567\.89/);
       await expectRecentInvoicesInsideCard(page, [
         { number: `POC-${stamp}-3`, amount: /£345,678\.91/, status: "Overdue" },
-        { number: `POC-${stamp}-2`, amount: /€2,345,678\.90/, status: "Sent" },
-        { number: `POC-${stamp}-1`, amount: /\$1,234,567\.89/, status: "Sent" },
+        // Financial Consistency Slice F1 — the portal's own "Recent
+        // invoices" card now renders the canonical "Issued" label for a
+        // SENT invoice (previously "Sent", via the same missing-label
+        // StatusBadge bug the Project Hub's own Invoices tab had).
+        { number: `POC-${stamp}-2`, amount: /€2,345,678\.90/, status: "Issued" },
+        { number: `POC-${stamp}-1`, amount: /\$1,234,567\.89/, status: "Issued" },
       ]);
       await expectNoPageOverflow(page);
       const fit = await card.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, right: el.getBoundingClientRect().right, viewport: document.documentElement.clientWidth }));
