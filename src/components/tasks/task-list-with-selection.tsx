@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { DeleteButton } from "@/components/ui/delete-button";
@@ -39,6 +39,39 @@ export type TaskListRow = {
   assignee: { id: string; name: string } | null;
 };
 
+function subscribeNoop(): () => void {
+  return () => {};
+}
+function getClientSnapshot(): boolean {
+  return true;
+}
+function getServerSnapshot(): boolean {
+  return false;
+}
+
+/**
+ * Timestamp hydration fix — same useSyncExternalStore idiom already
+ * established for hydration safety elsewhere in this app
+ * (use-table-columns.ts/use-saved-views.ts): React calls
+ * getServerSnapshot for both the real SSR pass and the first client
+ * render, so this starts `false` identically in both, then flips to
+ * `true` once mounted — never a hydration-time mismatch.
+ */
+function useIsHydrated(): boolean {
+  return useSyncExternalStore(subscribeNoop, getClientSnapshot, getServerSnapshot);
+}
+
+/**
+ * Task.completedAt/createdAt are real timestamps, not date-only values
+ * (see formatDateOnlyForDisplay for those). Before hydration, a
+ * deterministic UTC rendering — identical on the server and the first
+ * client paint, so no React #418. After hydration, the viewer's own
+ * local calendar date, same "en-US" locale throughout.
+ */
+function formatTimestamp(date: Date, isHydrated: boolean): string {
+  return isHydrated ? date.toLocaleDateString("en-US") : date.toLocaleDateString("en-US", { timeZone: "UTC" });
+}
+
 /**
  * Task List V1 upgrades (read-only audit §14/§21-§23) — the existing
  * table/card presentation, now with: an assignee column, a canonical
@@ -59,6 +92,7 @@ export function TaskListWithSelection({
 }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const now = new Date();
+  const isHydrated = useIsHydrated();
 
   function toggle(id: string): void {
     setSelected((prev) => {
@@ -159,15 +193,10 @@ export function TaskListWithSelection({
                     </span>
                   </TableCell>
                   <TableCell dense>
-                    {/* Same hydration fix, applied to this real timestamp
-                        field — only the locale (digit/word order) is
-                        pinned; no timeZone override is added, so this
-                        still displays in whichever offset
-                        toLocaleDateString already used (the runtime's own
-                        local time), exactly as before. */}
-                    {task.completedAt ? task.completedAt.toLocaleDateString("en-US") : "—"}
+                    {/* Real timestamp — see useIsHydrated/formatTimestamp above. */}
+                    {task.completedAt ? formatTimestamp(task.completedAt, isHydrated) : "—"}
                   </TableCell>
-                  <TableCell dense>{task.createdAt.toLocaleDateString("en-US")}</TableCell>
+                  <TableCell dense>{formatTimestamp(task.createdAt, isHydrated)}</TableCell>
                   <TableCell dense align="right">
                     {/* gap-4 → gap-3: matches this table's own `dense` padding
                         reduction above — a few px less space between the
@@ -244,9 +273,9 @@ export function TaskListWithSelection({
               />
               <RecordCardField
                 label="Completed"
-                value={task.completedAt ? task.completedAt.toLocaleDateString("en-US") : "—"}
+                value={task.completedAt ? formatTimestamp(task.completedAt, isHydrated) : "—"}
               />
-              <RecordCardField label="Created" value={task.createdAt.toLocaleDateString("en-US")} />
+              <RecordCardField label="Created" value={formatTimestamp(task.createdAt, isHydrated)} />
               <RecordCardActions>
                 <TaskQuickLogButton
                   taskId={task.id}
