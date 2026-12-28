@@ -2,6 +2,7 @@ import Link from "next/link";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatDateOnlyForDisplay } from "@/lib/invoices/date-only";
+import { formatInvoiceStatusLabel } from "@/lib/invoices/status-label";
 import { formatCurrency } from "@/lib/format";
 import type { ProjectInvoiceRow } from "./profile-query";
 import { PROJECT_TAB_ROW_BOUND } from "./profile-query";
@@ -54,7 +55,7 @@ export function ProjectInvoicesTab({
                 </p>
               </div>
               <div className="flex items-center gap-3">
-                <StatusBadge status={invoice.status} />
+                <StatusBadge status={invoice.status} label={formatInvoiceStatusLabel(invoice.status)} />
                 <span className="text-text-primary text-sm font-medium tabular-nums">
                   {formatCurrency(Number(invoice.amount), invoice.currency)}
                 </span>

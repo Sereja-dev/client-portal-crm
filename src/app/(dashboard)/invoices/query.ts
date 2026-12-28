@@ -7,6 +7,7 @@ import {
   type RawSearchParams,
 } from "@/lib/list-params";
 import { INVOICE_STATUSES } from "@/lib/validation/invoice";
+import { formatInvoiceStatusLabel } from "@/lib/invoices/status-label";
 
 export const INVOICE_SORT_FIELDS = ["dueDate", "createdAt", "amount"] as const;
 export type InvoiceSortField = (typeof INVOICE_SORT_FIELDS)[number];
@@ -150,7 +151,13 @@ export function nextInvoiceSortCombined(
  */
 export const INVOICE_QUICK_FILTERS: readonly { label: string; status: (typeof INVOICE_STATUSES)[number] }[] = [
   { label: "Draft", status: "DRAFT" },
-  { label: "Sent", status: "SENT" },
+  // Navigation Regroup / Financial Consistency Slice F1 — displays the
+  // same canonical "Issued" label the Status dropdown on this same page
+  // already uses (formatInvoiceStatusLabel), instead of a second,
+  // independently hard-coded "Sent" string. The `status` value itself
+  // (the actual query param / filter identifier) is unchanged — this is
+  // a label-only correction.
+  { label: formatInvoiceStatusLabel("SENT"), status: "SENT" },
   { label: "Overdue", status: "OVERDUE" },
   { label: "Paid", status: "PAID" },
 ];

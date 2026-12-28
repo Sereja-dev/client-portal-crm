@@ -5,6 +5,7 @@ import { getPortalInvoice } from "@/lib/client-portal/queries";
 import { getPortalInvoiceAttachments } from "@/lib/client-portal/attachments";
 import { formatCurrency } from "@/lib/format";
 import { formatDateOnlyForDisplay } from "@/lib/invoices/date-only";
+import { formatInvoiceStatusLabel } from "@/lib/invoices/status-label";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
@@ -45,7 +46,7 @@ export default async function PortalInvoiceDetailPage({
           <h1 className="text-text-primary text-xl font-semibold tracking-tight">
             {invoice.invoiceNumber}
           </h1>
-          <StatusBadge status={invoice.status} />
+          <StatusBadge status={invoice.status} label={formatInvoiceStatusLabel(invoice.status)} />
         </div>
 
         <p className="text-text-primary mt-2 text-2xl font-semibold tracking-tight">

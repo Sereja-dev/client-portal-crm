@@ -112,7 +112,11 @@ test.describe("Invoice Saved Views (Tables Improvement Slice D1)", () => {
     await expect(page).toHaveURL(/sort=dueDate%3Aasc/);
     await expect(page).toHaveURL(new RegExp(`q=${marker}`));
     // Quick-filter chip visual state follows the restored canonical status.
-    await expect(page.getByRole("link", { name: "Sent", exact: true })).toHaveAttribute("aria-current", "true");
+    // Financial Consistency Slice F1 — the SENT chip's own label now reads
+    // "Issued" (the same canonical invoice terminology the Status
+    // dropdown already uses); the underlying status=SENT filter/URL
+    // contract above is unchanged.
+    await expect(page.getByRole("link", { name: "Issued", exact: true })).toHaveAttribute("aria-current", "true");
     // Sort-by dropdown matches.
     await expect(page.getByLabel("Sort by")).toHaveValue("dueDate:asc");
     // Rows correct: only the SENT invoice matching the marker is shown.

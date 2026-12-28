@@ -12,21 +12,51 @@ import { injectTestSession } from "../support/e2e-session";
  * that could silently roll back to the previous calendar day for any
  * negative-UTC-offset viewer.
  *
- * These pages are Server Components — the date text is rendered in the
- * Node.js process running the app, not by the browser, so a Playwright
- * context's own `timezoneId` option has no effect on it (it only governs
- * client-side JS) — see test/e2e/invoices.spec.ts's own identical "date-
- * only display — no local-timezone drift" block, whose exact technique
- * this mirrors: the expected text is computed with the same expression
- * production uses (`date.toLocaleDateString(undefined, { timeZone: "UTC" })`),
- * so what these tests actually prove is the absence of drift (the wrong
- * calendar day), not any one locale's particular formatting. The shared
- * helper's own zone-independence-by-construction (it unconditionally
- * pins `timeZone: "UTC"`, so no runtime offset — negative, zero, or
- * positive — can ever change its output) is already exhaustively proven
- * by test/unit/invoice-date-only.test.ts and is not re-derived here; these
+ * Most of these pages are Server Components — their date text is
+ * rendered once in the Node.js process running the app and never
+ * recomputed client-side, so a Playwright context's own `timezoneId`
+ * option has no effect on it (it only governs client-side JS) — see
+ * test/e2e/invoices.spec.ts's own identical "date-only display — no
+ * local-timezone drift" block, whose exact technique this mirrors: the
+ * expected text is computed with the same expression production uses
+ * (`date.toLocaleDateString(undefined, { timeZone: "UTC" })`), so what
+ * these tests actually prove is the absence of drift (the wrong calendar
+ * day), not any one locale's particular formatting. The shared helper's
+ * own zone-independence-by-construction (it unconditionally pins
+ * `timeZone: "UTC"`, so no runtime offset — negative, zero, or positive —
+ * can ever change its output) is already exhaustively proven by
+ * test/unit/invoice-date-only.test.ts and is not re-derived here; these
  * tests instead prove each of the fixed surfaces below actually wires
  * into that already-safe helper.
+ *
+ * Locale-consistency correction, superseded by the real production fix
+ * — `expectedText(d)` computes that exact expression in the Node.js
+ * test-runner process, matching every surface below. A prior revision
+ * of this file instead evaluated the Tasks list's own expectation
+ * inside the browser (`expectedTextInBrowser`), because the Tasks list
+ * (`TaskListWithSelection`, a genuine "use client" component for its
+ * real row-selection state) hydrates in the browser, which re-executes
+ * `formatDateOnlyForDisplay` there too — and an omitted locale resolves
+ * to each JS engine's own ambient default, which can genuinely differ
+ * between the Node.js test-runner process and the browser (observed:
+ * Node → "ru-RU" → "06.01.2020"; Chromium → its own unrelated default
+ * "en-US" → "1/6/2020" — the exact same calendar day, UTC-pinned, never
+ * a drift, but a real, confirmed React hydration mismatch — minified
+ * error #418 — every time those two ambient defaults disagreed). That
+ * was a test-only workaround for a genuine production defect; the
+ * actual fix (see task-list-with-selection.tsx/task-board-card.tsx's
+ * own "Contracts hydration fix" comments, mirroring the existing,
+ * already-proven convention in contract-list-with-selection.tsx) pins
+ * an explicit "en-US" locale at every Tasks-list date call site, so
+ * both the server and the browser now always render the identical
+ * text regardless of either engine's own ambient locale. The Tasks list
+ * therefore no longer needs a browser-side expectation at all — its own
+ * dedicated regression suite, test/e2e/task-list-hydration.spec.ts,
+ * proves the hydration mismatch itself is gone (including under browser
+ * locales/timezones deliberately forced away from the host machine's
+ * own ambient settings); this file's own Task-list test below simply
+ * asserts the same deterministic, explicit "en-US" string production
+ * now always produces, computed independently of any ambient locale.
  */
 
 async function actAsStaff(context: BrowserContext, baseURL: string, user: { id: string; email: string }, organizationId: string): Promise<void> {
@@ -67,6 +97,7 @@ test.afterAll(async () => {
 // every assertion deterministic.
 const PAST_DATE_ONLY = new Date("2020-01-06T00:00:00.000Z");
 const FUTURE_DATE_ONLY = new Date("2099-06-15T00:00:00.000Z");
+
 const expectedText = (d: Date) => d.toLocaleDateString(undefined, { timeZone: "UTC" });
 
 test.describe("Task.dueDate — no calendar-day drift", () => {
@@ -104,7 +135,13 @@ test.describe("Task.dueDate — no calendar-day drift", () => {
     await page.goto("/tasks");
     const row = page.getByRole("row", { name: /Date Drift Fixture Task/ });
     // The due cell reads "<date> · Overdue" for a past due date, so match the date within it (not the whole cell text).
-    await expect(row).toContainText(expectedText(PAST_DATE_ONLY));
+    // Tasks List Hydration Fix — this surface now pins an explicit
+    // "en-US" locale (see task-list-with-selection.tsx's own "Contracts
+    // hydration fix" comment), so the expectation is computed the same
+    // deterministic way regardless of any ambient locale — never the
+    // environment-dependent `expectedText` used above, and never the
+    // browser-side workaround this test previously needed.
+    await expect(row).toContainText(PAST_DATE_ONLY.toLocaleDateString("en-US", { timeZone: "UTC" }));
   });
 
   test("a null dueDate still renders the existing empty-state dash on the Task list", async ({ page }) => {
