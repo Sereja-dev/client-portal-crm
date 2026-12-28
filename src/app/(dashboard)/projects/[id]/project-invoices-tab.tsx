@@ -3,6 +3,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatDateOnlyForDisplay } from "@/lib/invoices/date-only";
 import { formatInvoiceStatusLabel } from "@/lib/invoices/status-label";
+import { getInvoiceDocumentDateField } from "@/lib/invoices/document-date";
+import { InvoiceCreatedDate } from "@/components/invoices/invoice-created-date";
 import { formatCurrency } from "@/lib/format";
 import type { ProjectInvoiceRow } from "./profile-query";
 import { PROJECT_TAB_ROW_BOUND } from "./profile-query";
@@ -45,26 +47,34 @@ export function ProjectInvoicesTab({
         />
       ) : (
         <ul className="divide-border-subtle border-border-default divide-y rounded-lg border">
-          {invoices.map((invoice) => (
-            <li key={invoice.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
-              <div className="min-w-0">
-                <p className="text-text-primary text-sm font-medium">{invoice.invoiceNumber}</p>
-                <p className="text-text-secondary mt-1 text-xs">
-                  Issued {formatDateOnlyForDisplay(invoice.issueDate)}
-                  {invoice.dueDate && ` · Due ${formatDateOnlyForDisplay(invoice.dueDate)}`}
-                </p>
-              </div>
-              <div className="flex items-center gap-3">
-                <StatusBadge status={invoice.status} label={formatInvoiceStatusLabel(invoice.status)} />
-                <span className="text-text-primary text-sm font-medium tabular-nums">
-                  {formatCurrency(Number(invoice.amount), invoice.currency)}
-                </span>
-                <Link href={`/invoices/${invoice.id}/edit`} className="text-accent text-sm hover:underline">
-                  View
-                </Link>
-              </div>
-            </li>
-          ))}
+          {invoices.map((invoice) => {
+            const documentDate = getInvoiceDocumentDateField(invoice.status);
+            return (
+              <li key={invoice.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
+                <div className="min-w-0">
+                  <p className="text-text-primary text-sm font-medium">{invoice.invoiceNumber}</p>
+                  <p className="text-text-secondary mt-1 text-xs">
+                    {documentDate.label}:{" "}
+                    {documentDate.field === "createdAt" ? (
+                      <InvoiceCreatedDate createdAt={invoice.createdAt} />
+                    ) : (
+                      formatDateOnlyForDisplay(invoice.issueDate)
+                    )}
+                    {invoice.dueDate && ` · Due ${formatDateOnlyForDisplay(invoice.dueDate)}`}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <StatusBadge status={invoice.status} label={formatInvoiceStatusLabel(invoice.status)} />
+                  <span className="text-text-primary text-sm font-medium tabular-nums">
+                    {formatCurrency(Number(invoice.amount), invoice.currency)}
+                  </span>
+                  <Link href={`/invoices/${invoice.id}/edit`} className="text-accent text-sm hover:underline">
+                    View
+                  </Link>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
 

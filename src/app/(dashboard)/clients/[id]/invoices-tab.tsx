@@ -2,6 +2,8 @@ import Link from "next/link";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatInvoiceStatusLabel } from "@/lib/invoices/status-label";
+import { getInvoiceDocumentDateField } from "@/lib/invoices/document-date";
+import { InvoiceCreatedDate } from "@/components/invoices/invoice-created-date";
 import { formatCurrency } from "@/lib/format";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import {
@@ -46,52 +48,78 @@ export function ClientInvoicesTab({ clientId, invoices }: { clientId: string; in
             <tr>
               <TableHeaderCell>Invoice #</TableHeaderCell>
               <TableHeaderCell>Status</TableHeaderCell>
-              <TableHeaderCell>Issued</TableHeaderCell>
+              <TableHeaderCell>Date</TableHeaderCell>
               <TableHeaderCell>Due</TableHeaderCell>
               <TableHeaderCell align="right">Amount</TableHeaderCell>
             </tr>
           </TableHead>
           <TableBody>
-            {invoices.map((invoice) => (
-              <TableRow key={invoice.id}>
-                <TableCell emphasis>
-                  <Link href={`/invoices/${invoice.id}/edit`} className={ACTION_LINK_CLASSES}>
-                    {invoice.invoiceNumber}
-                  </Link>
-                </TableCell>
-                <TableCell>
-                  <StatusBadge status={invoice.status} label={formatInvoiceStatusLabel(invoice.status)} />
-                </TableCell>
-                <TableCell>{formatDate(invoice.issueDate)}</TableCell>
-                <TableCell>{formatDate(invoice.dueDate)}</TableCell>
-                <TableCell align="right">{formatCurrency(Number(invoice.amount), invoice.currency)}</TableCell>
-              </TableRow>
-            ))}
+            {invoices.map((invoice) => {
+              const documentDate = getInvoiceDocumentDateField(invoice.status);
+              return (
+                <TableRow key={invoice.id}>
+                  <TableCell emphasis>
+                    <Link href={`/invoices/${invoice.id}/edit`} className={ACTION_LINK_CLASSES}>
+                      {invoice.invoiceNumber}
+                    </Link>
+                  </TableCell>
+                  <TableCell>
+                    <StatusBadge status={invoice.status} label={formatInvoiceStatusLabel(invoice.status)} />
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-col">
+                      <span className="text-text-muted text-xs font-medium">{documentDate.label}</span>
+                      <span>
+                        {documentDate.field === "createdAt" ? (
+                          <InvoiceCreatedDate createdAt={invoice.createdAt} />
+                        ) : (
+                          formatDate(invoice.issueDate)
+                        )}
+                      </span>
+                    </div>
+                  </TableCell>
+                  <TableCell>{formatDate(invoice.dueDate)}</TableCell>
+                  <TableCell align="right">{formatCurrency(Number(invoice.amount), invoice.currency)}</TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       </div>
 
       <RecordCardList>
-        {invoices.map((invoice) => (
-          <RecordCard key={invoice.id}>
-            <RecordCardField
-              label="Invoice #"
-              value={
-                <Link href={`/invoices/${invoice.id}/edit`} className={ACTION_LINK_CLASSES}>
-                  {invoice.invoiceNumber}
-                </Link>
-              }
-              emphasis
-            />
-            <RecordCardField
-              label="Status"
-              value={<StatusBadge status={invoice.status} label={formatInvoiceStatusLabel(invoice.status)} />}
-            />
-            <RecordCardField label="Issued" value={formatDate(invoice.issueDate)} />
-            <RecordCardField label="Due" value={formatDate(invoice.dueDate)} />
-            <RecordCardField label="Amount" value={formatCurrency(Number(invoice.amount), invoice.currency)} />
-          </RecordCard>
-        ))}
+        {invoices.map((invoice) => {
+          const documentDate = getInvoiceDocumentDateField(invoice.status);
+          return (
+            <RecordCard key={invoice.id}>
+              <RecordCardField
+                label="Invoice #"
+                value={
+                  <Link href={`/invoices/${invoice.id}/edit`} className={ACTION_LINK_CLASSES}>
+                    {invoice.invoiceNumber}
+                  </Link>
+                }
+                emphasis
+              />
+              <RecordCardField
+                label="Status"
+                value={<StatusBadge status={invoice.status} label={formatInvoiceStatusLabel(invoice.status)} />}
+              />
+              <RecordCardField
+                label={documentDate.label}
+                value={
+                  documentDate.field === "createdAt" ? (
+                    <InvoiceCreatedDate createdAt={invoice.createdAt} />
+                  ) : (
+                    formatDate(invoice.issueDate)
+                  )
+                }
+              />
+              <RecordCardField label="Due" value={formatDate(invoice.dueDate)} />
+              <RecordCardField label="Amount" value={formatCurrency(Number(invoice.amount), invoice.currency)} />
+            </RecordCard>
+          );
+        })}
       </RecordCardList>
     </>
   );
