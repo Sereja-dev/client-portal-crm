@@ -58,9 +58,9 @@ export function ProjectInvoicesTab({
                     {documentDate.field === "createdAt" ? (
                       <InvoiceCreatedDate createdAt={invoice.createdAt} />
                     ) : (
-                      formatDateOnlyForDisplay(invoice.issueDate)
+                      formatDateOnlyForDisplay(invoice.issueDate, "en-US")
                     )}
-                    {invoice.dueDate && ` · Due ${formatDateOnlyForDisplay(invoice.dueDate)}`}
+                    {invoice.dueDate && ` · Due ${formatDateOnlyForDisplay(invoice.dueDate, "en-US")}`}
                   </p>
                 </div>
                 <div className="flex items-center gap-3">

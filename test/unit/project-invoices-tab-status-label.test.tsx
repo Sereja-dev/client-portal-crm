@@ -43,20 +43,52 @@ function renderTab(invoices: ProjectInvoiceRow[]): string {
   return renderToStaticMarkup(<ProjectInvoicesTab clientId="client-1" invoices={invoices} />);
 }
 
-// Mirrors the component's own unchanged, unpinned formatDateOnlyForDisplay(date)
-// call for issueDate/dueDate (locale intentionally left as the runtime's own
-// ambient default — out of F1.1's scope) — never hardcode an en-US-style
-// literal here, since this test suite's own CI/dev environments have
-// genuinely different ambient locales (confirmed this session: ru-RU here).
+// F1.1 follow-up — the component now pins "en-US" explicitly on every
+// date it renders (issueDate/dueDate via formatDateOnlyForDisplay, and
+// createdAt's own pre-hydration branch via InvoiceCreatedDate), so
+// Created/Issue date/Due never mix digit order within one list
+// regardless of this process's own ambient locale. Both helpers below
+// share the identical formula for that reason; kept as two names for
+// call-site clarity (one names the document-date formatter, the other
+// InvoiceCreatedDate's own pre-hydration branch).
+function enUsUtcDate(date: Date): string {
+  return date.toLocaleDateString("en-US", { timeZone: "UTC" });
+}
 function docDate(date: Date): string {
-  return date.toLocaleDateString(undefined, { timeZone: "UTC" });
+  return enUsUtcDate(date);
+}
+function createdDate(date: Date): string {
+  return enUsUtcDate(date);
 }
 
-// Mirrors InvoiceCreatedDate's own pre-hydration branch exactly: its locale
-// is hardcoded "en-US" by design (see its own doc comment), unlike
-// docDate() above.
-function createdDate(date: Date): string {
-  return date.toLocaleDateString("en-US", { timeZone: "UTC" });
+/**
+ * Splits static-markup HTML into each top-level <tagName>'s own outer
+ * HTML fragment, by locating every real opening-tag boundary (followed
+ * by a space or '>', so "<li" never matches inside e.g. "<liX") and
+ * slicing up to the next one. Safe here specifically because none of
+ * this component's rows nest another element of the same tag name
+ * inside themselves (confirmed by reading the component) — a generic
+ * HTML parser would be overkill, and this test suite adds no new
+ * dependency to get one.
+ */
+function topLevelFragments(html: string, tagName: string): string[] {
+  const marker = `<${tagName}`;
+  const closeTag = `</${tagName}>`;
+  const fragments: string[] = [];
+  let idx = html.indexOf(marker);
+  while (idx !== -1) {
+    const nextChar = html[idx + marker.length];
+    if (nextChar === " " || nextChar === ">") {
+      // Bounded by THIS element's own matching close tag, never by the
+      // next element's start or end-of-string — the last element in a
+      // list has no "next start" to stop at, and naively slicing to
+      // end-of-string would swallow any unrelated markup that follows.
+      const closeIdx = html.indexOf(closeTag, idx);
+      if (closeIdx !== -1) fragments.push(html.slice(idx, closeIdx + closeTag.length));
+    }
+    idx = html.indexOf(marker, idx + marker.length);
+  }
+  return fragments;
 }
 
 describe("ProjectInvoicesTab — invoice status label (Financial Consistency Slice F1)", () => {
@@ -198,24 +230,55 @@ describe("ProjectInvoicesTab — draft creation date vs. document issue date (F1
     expect(sentHtml).not.toContain("Due");
   });
 
-  it("a mixed-status list renders each row's own correct date type and value independently", () => {
-    const draftCreatedAt = new Date("2026-01-01T00:00:00.000Z");
-    const draftIssueDate = new Date("2026-05-01T00:00:00.000Z");
-    const sentCreatedAt = new Date("2026-02-02T00:00:00.000Z");
-    const sentIssueDate = new Date("2026-06-02T00:00:00.000Z");
-    const paidCreatedAt = new Date("2026-03-03T00:00:00.000Z");
-    const paidIssueDate = new Date("2026-07-03T00:00:00.000Z");
-    const html = renderTab([
-      invoiceRow({ id: "a", status: "DRAFT", invoiceNumber: "INV-D1", createdAt: draftCreatedAt, issueDate: draftIssueDate }),
-      invoiceRow({ id: "b", status: "SENT", invoiceNumber: "INV-S1", createdAt: sentCreatedAt, issueDate: sentIssueDate }),
-      invoiceRow({ id: "c", status: "PAID", invoiceNumber: "INV-P1", createdAt: paidCreatedAt, issueDate: paidIssueDate }),
-    ]);
-    expect(html).toContain(createdDate(draftCreatedAt)); // DRAFT's own createdAt
-    expect(html).not.toContain(docDate(draftIssueDate)); // DRAFT's own issueDate, never shown
-    expect(html).toContain(docDate(sentIssueDate)); // SENT's own issueDate
-    expect(html).not.toContain(createdDate(sentCreatedAt)); // SENT's own createdAt, never shown
-    expect(html).toContain(docDate(paidIssueDate)); // PAID's own issueDate
-    expect(html).not.toContain(createdDate(paidCreatedAt)); // PAID's own createdAt, never shown
+  it("a mixed-status list renders each row's own correct date type and value independently, scoped to that row alone", () => {
+    // Five rows, one per supported status, each with its own distinct
+    // invoiceNumber/createdAt/issueDate/dueDate — every value below is
+    // unique across every row and every field, so no row's own
+    // assertions could be accidentally satisfied by a NEIGHBORING row's
+    // text (the exact gap a whole-HTML assertion could miss).
+    const rows: { id: string; status: ProjectInvoiceRow["status"]; invoiceNumber: string; badgeLabel: string; createdAt: Date; issueDate: Date; dueDate: Date }[] = [
+      { id: "a", status: "DRAFT", invoiceNumber: "INV-MIX-DRAFT", badgeLabel: "Draft", createdAt: new Date("2026-01-01T00:00:00.000Z"), issueDate: new Date("2026-05-01T00:00:00.000Z"), dueDate: new Date("2026-05-15T00:00:00.000Z") },
+      { id: "b", status: "SENT", invoiceNumber: "INV-MIX-SENT", badgeLabel: "Issued", createdAt: new Date("2026-02-02T00:00:00.000Z"), issueDate: new Date("2026-06-02T00:00:00.000Z"), dueDate: new Date("2026-06-16T00:00:00.000Z") },
+      { id: "c", status: "OVERDUE", invoiceNumber: "INV-MIX-OVERDUE", badgeLabel: "Overdue", createdAt: new Date("2026-03-03T00:00:00.000Z"), issueDate: new Date("2026-07-03T00:00:00.000Z"), dueDate: new Date("2026-07-17T00:00:00.000Z") },
+      { id: "d", status: "PAID", invoiceNumber: "INV-MIX-PAID", badgeLabel: "Paid", createdAt: new Date("2026-04-04T00:00:00.000Z"), issueDate: new Date("2026-08-04T00:00:00.000Z"), dueDate: new Date("2026-08-18T00:00:00.000Z") },
+      { id: "e", status: "CANCELLED", invoiceNumber: "INV-MIX-CANCELLED", badgeLabel: "Cancelled", createdAt: new Date("2026-05-05T00:00:00.000Z"), issueDate: new Date("2026-09-05T00:00:00.000Z"), dueDate: new Date("2026-09-19T00:00:00.000Z") },
+    ];
+    const html = renderTab(
+      rows.map(({ id, status, invoiceNumber, createdAt, issueDate, dueDate }) =>
+        invoiceRow({ id, status, invoiceNumber, createdAt, issueDate, dueDate }),
+      ),
+    );
+    const fragments = topLevelFragments(html, "li");
+    expect(fragments).toHaveLength(rows.length);
+
+    rows.forEach((row, i) => {
+      const fragment = fragments[i];
+      // Confirms positional order matches the input order, so each
+      // fragment is verified against its own row, not an assumption.
+      expect(fragment).toContain(row.invoiceNumber);
+      expect(fragment).toContain(row.badgeLabel);
+      expect(fragment).toContain(`· Due ${docDate(row.dueDate)}`);
+
+      if (row.status === "DRAFT") {
+        expect(fragment).toContain("Created:");
+        expect(fragment).toContain(createdDate(row.createdAt));
+        expect(fragment).not.toContain(docDate(row.issueDate));
+      } else {
+        expect(fragment).toContain("Issue date:");
+        expect(fragment).toContain(docDate(row.issueDate));
+        expect(fragment).not.toContain(createdDate(row.createdAt));
+      }
+
+      // No OTHER row's own createdAt/issueDate/dueDate/invoiceNumber
+      // leaked into this row's fragment.
+      for (const other of rows) {
+        if (other === row) continue;
+        expect(fragment).not.toContain(other.invoiceNumber);
+        expect(fragment).not.toContain(createdDate(other.createdAt));
+        expect(fragment).not.toContain(docDate(other.issueDate));
+        expect(fragment).not.toContain(docDate(other.dueDate));
+      }
+    });
   });
 
   it("before hydration (server render), a DRAFT's createdAt renders as a deterministic UTC calendar date — the same value a first client paint must match to avoid a React hydration mismatch", () => {
