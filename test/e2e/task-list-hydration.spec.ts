@@ -26,10 +26,24 @@ import { injectTestSession } from "../support/e2e-session";
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 
 const PAST_DUE_DATE = new Date("2020-01-06T00:00:00.000Z");
+
+/**
+ * Each task's own createdAt is strictly before its own completedAt
+ * (a valid chronology — created, then later completed), and the two
+ * are deliberately DIFFERENT instants so each field's own expected
+ * local calendar date can be independently asserted: a single shared
+ * timestamp would only prove the expected string appears somewhere in
+ * the row, never that the Created cell and the Completed cell each
+ * show their own correct value. For every one of the three timezones
+ * this file covers, at least one of these three tasks' own
+ * createdAt/completedAt resolve to genuinely different local calendar
+ * days (confirmed by direct computation against America/Los_Angeles,
+ * Asia/Bangkok, and Asia/Tokyo).
+ */
 const BOUNDARY_TIMESTAMPS = [
-  { label: "Early", iso: "2026-01-06T00:30:00.000Z" },
-  { label: "Mid", iso: "2026-01-06T16:30:00.000Z" },
-  { label: "Late", iso: "2026-01-06T23:30:00.000Z" },
+  { label: "Early", createdIso: "2026-01-06T00:30:00.000Z", completedIso: "2026-01-06T16:30:00.000Z" },
+  { label: "Mid", createdIso: "2026-01-06T16:30:00.000Z", completedIso: "2026-01-06T23:30:00.000Z" },
+  { label: "Late", createdIso: "2026-01-06T23:30:00.000Z", completedIso: "2026-01-07T08:30:00.000Z" },
 ] as const;
 
 function expectedLocalDate(iso: string, timeZone: string): string {
@@ -120,6 +134,29 @@ async function visibleMatch(locator: Locator): Promise<Locator> {
   throw new Error(`No visible match among ${count} candidate(s) for locator`);
 }
 
+/**
+ * Independently asserts one field's exact expected text, scoped to
+ * that field alone — the desktop table's own column index, or the
+ * mobile RecordCard's own labeled field — never the row/card's whole
+ * text (which would also match an identical string that happens to
+ * appear in a different field). Reused for both the null-state dash
+ * checks and the Created/Completed date checks below, so the
+ * desktop-cell-index-vs-mobile-field-label branch exists in one place.
+ */
+async function expectFieldText(
+  row: Locator,
+  viewport: "desktop" | "mobile",
+  desktopCellIndex: number,
+  mobileFieldLabel: string,
+  expected: string,
+): Promise<void> {
+  if (viewport === "desktop") {
+    await expect(row.getByRole("cell").nth(desktopCellIndex)).toHaveText(expected);
+  } else {
+    await expect(row.getByText(mobileFieldLabel, { exact: true }).locator("..")).toContainText(expected);
+  }
+}
+
 let fixtures: TestFixtures;
 let overdueTaskId: string;
 let noDueDateTaskId: string;
@@ -151,10 +188,10 @@ test.beforeAll(async () => {
   });
   noDueDateTaskId = noDueDate.id;
 
-  // Valid chronological history: createdAt == completedAt (completed
-  // the instant it was created), status DONE — a real, valid task
-  // state, not a synthetic shortcut.
-  for (const { label, iso } of BOUNDARY_TIMESTAMPS) {
+  // Valid chronological history: createdAt strictly precedes
+  // completedAt (completed sometime after creation, never before),
+  // status DONE — a real, valid task state.
+  for (const { label, createdIso, completedIso } of BOUNDARY_TIMESTAMPS) {
     const created = await dbQuery<{ id: string }>("task", "create", {
       data: {
         title: `Hydration Fix Boundary ${label}`,
@@ -162,8 +199,8 @@ test.beforeAll(async () => {
         organizationId: fixtures.orgA.id,
         status: "DONE",
         priority: "MEDIUM",
-        createdAt: new Date(iso),
-        completedAt: new Date(iso),
+        createdAt: new Date(createdIso),
+        completedAt: new Date(completedIso),
       },
     });
     boundaryTaskIds.push(created.id);
@@ -210,27 +247,28 @@ for (const { label, locale, timezoneId } of [
         // on this fixture and would otherwise satisfy a looser check).
         const noDueDateRowCandidates = page.getByRole(rowRole).filter({ hasText: "Hydration Fix No Due Date Task" });
         const noDueDateRow = await visibleMatch(noDueDateRowCandidates);
-        if (viewport === "desktop") {
-          // Column order: [checkbox, Title, Project, Client, Assignee,
-          // Status, Priority, Due date, Completed, Created, Actions].
-          await expect(noDueDateRow.getByRole("cell").nth(7)).toHaveText("—"); // Due date column
-          await expect(noDueDateRow.getByRole("cell").nth(8)).toHaveText("—"); // Completed column
-        } else {
-          // exact: true — this fixture's own title ("Hydration Fix No
-          // Due Date Task") itself contains the substring "Due Date",
-          // which a non-exact match would also match.
-          await expect(noDueDateRow.getByText("Due date", { exact: true }).locator("..")).toContainText("—");
-          await expect(noDueDateRow.getByText("Completed", { exact: true }).locator("..")).toContainText("—");
-        }
+        // Column order: [checkbox, Title, Project, Client, Assignee,
+        // Status, Priority, Due date, Completed, Created, Actions].
+        // exact: true (mobile) — this fixture's own title ("Hydration
+        // Fix No Due Date Task") itself contains the substring "Due
+        // Date", which a non-exact match would also match.
+        await expectFieldText(noDueDateRow, viewport, 7, "Due date", "—");
+        await expectFieldText(noDueDateRow, viewport, 8, "Completed", "—");
 
-        // The confirmed timestamp defect: each boundary task's real
-        // viewer-local calendar date, independently computed from the
-        // forced browser timezone — never derived from the page's own
-        // rendered text.
-        for (const { label: tsLabel, iso } of BOUNDARY_TIMESTAMPS) {
+        // The confirmed timestamp defect: each boundary task's own
+        // Created and Completed fields — deliberately distinct
+        // instants (see BOUNDARY_TIMESTAMPS) — independently asserted
+        // against their own real viewer-local calendar date, computed
+        // from the forced browser timezone, never derived from the
+        // page's own rendered text. A single shared-timestamp check
+        // here would only prove the expected string appears somewhere
+        // in the row, not that each field renders its own correct
+        // value.
+        for (const { label: tsLabel, createdIso, completedIso } of BOUNDARY_TIMESTAMPS) {
           const boundaryRowCandidates = page.getByRole(rowRole).filter({ hasText: `Hydration Fix Boundary ${tsLabel}` });
           const boundaryRow = await visibleMatch(boundaryRowCandidates);
-          await expect(boundaryRow).toContainText(expectedLocalDate(iso, timezoneId));
+          await expectFieldText(boundaryRow, viewport, 9, "Created", expectedLocalDate(createdIso, timezoneId));
+          await expectFieldText(boundaryRow, viewport, 8, "Completed", expectedLocalDate(completedIso, timezoneId));
         }
 
         // Hydration completion proof: checking the checkbox alone is
@@ -254,10 +292,11 @@ for (const { label, locale, timezoneId } of [
         await page.reload();
         if (viewport === "mobile") await page.setViewportSize(MOBILE_VIEWPORT);
 
-        for (const { label: tsLabel, iso } of BOUNDARY_TIMESTAMPS) {
+        for (const { label: tsLabel, createdIso, completedIso } of BOUNDARY_TIMESTAMPS) {
           const boundaryRowCandidates = page.getByRole(rowRole).filter({ hasText: `Hydration Fix Boundary ${tsLabel}` });
           const boundaryRow = await visibleMatch(boundaryRowCandidates);
-          await expect(boundaryRow).toContainText(expectedLocalDate(iso, timezoneId));
+          await expectFieldText(boundaryRow, viewport, 9, "Created", expectedLocalDate(createdIso, timezoneId));
+          await expectFieldText(boundaryRow, viewport, 8, "Completed", expectedLocalDate(completedIso, timezoneId));
         }
         const reloadedOverdueRow = await visibleMatch(page.getByRole(rowRole).filter({ hasText: "Hydration Fix Overdue Task" }));
         await reloadedOverdueRow.getByRole("checkbox").check();
