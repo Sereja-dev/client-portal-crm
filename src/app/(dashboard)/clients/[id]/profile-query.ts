@@ -164,6 +164,7 @@ export type ClientInvoiceRow = {
   currency: string;
   issueDate: Date;
   dueDate: Date | null;
+  createdAt: Date;
 };
 
 /** Each row's own `amount`/`currency` are always kept together — never summed across rows into one mixed-currency total (Section 13's own explicit invariant). */
@@ -172,7 +173,16 @@ export async function fetchClientInvoices(organizationId: string, clientId: stri
     where: { organizationId, clientId },
     orderBy: [{ createdAt: "desc" }],
     take: CLIENT_TAB_ROW_BOUND,
-    select: { id: true, invoiceNumber: true, status: true, amount: true, currency: true, issueDate: true, dueDate: true },
+    select: {
+      id: true,
+      invoiceNumber: true,
+      status: true,
+      amount: true,
+      currency: true,
+      issueDate: true,
+      dueDate: true,
+      createdAt: true,
+    },
   });
 }
 
