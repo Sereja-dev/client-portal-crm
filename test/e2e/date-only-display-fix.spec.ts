@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { seedE2EFixtures, cleanupTestData, dbQuery, type TestFixtures } from "./fixtures";
 import { injectTestSession } from "../support/e2e-session";
 
@@ -12,21 +12,46 @@ import { injectTestSession } from "../support/e2e-session";
  * that could silently roll back to the previous calendar day for any
  * negative-UTC-offset viewer.
  *
- * These pages are Server Components — the date text is rendered in the
- * Node.js process running the app, not by the browser, so a Playwright
- * context's own `timezoneId` option has no effect on it (it only governs
- * client-side JS) — see test/e2e/invoices.spec.ts's own identical "date-
- * only display — no local-timezone drift" block, whose exact technique
- * this mirrors: the expected text is computed with the same expression
- * production uses (`date.toLocaleDateString(undefined, { timeZone: "UTC" })`),
- * so what these tests actually prove is the absence of drift (the wrong
- * calendar day), not any one locale's particular formatting. The shared
- * helper's own zone-independence-by-construction (it unconditionally
- * pins `timeZone: "UTC"`, so no runtime offset — negative, zero, or
- * positive — can ever change its output) is already exhaustively proven
- * by test/unit/invoice-date-only.test.ts and is not re-derived here; these
+ * Most of these pages are Server Components — their date text is
+ * rendered once in the Node.js process running the app and never
+ * recomputed client-side, so a Playwright context's own `timezoneId`
+ * option has no effect on it (it only governs client-side JS) — see
+ * test/e2e/invoices.spec.ts's own identical "date-only display — no
+ * local-timezone drift" block, whose exact technique this mirrors: the
+ * expected text is computed with the same expression production uses
+ * (`date.toLocaleDateString(undefined, { timeZone: "UTC" })`), so what
+ * these tests actually prove is the absence of drift (the wrong calendar
+ * day), not any one locale's particular formatting. The shared helper's
+ * own zone-independence-by-construction (it unconditionally pins
+ * `timeZone: "UTC"`, so no runtime offset — negative, zero, or positive —
+ * can ever change its output) is already exhaustively proven by
+ * test/unit/invoice-date-only.test.ts and is not re-derived here; these
  * tests instead prove each of the fixed surfaces below actually wires
  * into that already-safe helper.
+ *
+ * Locale-consistency correction (confirmed pre-existing, environment-
+ * dependent failure, investigated and fixed as its own narrow slice) —
+ * `expectedText(d)` computes that exact expression in the Node.js
+ * test-runner process, matching every surface below except one. On a
+ * developer machine whose shell `LANG` resolves Node's own default
+ * `Intl` locale to something other than Playwright's bundled Chromium's
+ * own internal default (observed here: the shell's `LANG=ru_RU.UTF-8`
+ * resolves Node to "ru-RU", formatting "06.01.2020", while Chromium
+ * resolves its own unrelated default to "en-US", formatting "1/6/2020"
+ * — both the exact same calendar day, UTC-pinned, never a drift), these
+ * two engines' `undefined`-locale resolution can genuinely differ. For
+ * every Server-Component surface below, that does not matter: the date
+ * text is rendered exactly once, server-side, and never recomputed —
+ * the browser only ever displays what Node already formatted, so
+ * `expectedText`'s own Node-side computation always matches. The one
+ * exception is the Tasks list (`TaskListWithSelection`, a genuine "use
+ * client" component for its real row-selection state): React hydrates
+ * it in the browser, which re-executes `formatDateOnlyForDisplay` there
+ * too, and hydration reconciliation patches that one text node to the
+ * browser's own locale-formatted output — exactly what a real end
+ * user's own browser would show. `expectedTextInBrowser(page, d)` below
+ * evaluates the identical expression inside that same browser page
+ * instead, and is used only for that one surface's own assertion.
  */
 
 async function actAsStaff(context: BrowserContext, baseURL: string, user: { id: string; email: string }, organizationId: string): Promise<void> {
@@ -67,7 +92,23 @@ test.afterAll(async () => {
 // every assertion deterministic.
 const PAST_DATE_ONLY = new Date("2020-01-06T00:00:00.000Z");
 const FUTURE_DATE_ONLY = new Date("2099-06-15T00:00:00.000Z");
+
 const expectedText = (d: Date) => d.toLocaleDateString(undefined, { timeZone: "UTC" });
+
+/**
+ * For the Tasks list specifically (the one surface whose date text is
+ * recomputed in the browser after hydration — see this file's own
+ * header comment): the exact same expression, independently evaluated
+ * inside the real page under test rather than in the Node.js
+ * test-runner process, never derived from the page's own already-
+ * rendered text.
+ */
+async function expectedTextInBrowser(page: Page, d: Date): Promise<string> {
+  return page.evaluate(
+    (iso) => new Date(iso).toLocaleDateString(undefined, { timeZone: "UTC" }),
+    d.toISOString(),
+  );
+}
 
 test.describe("Task.dueDate — no calendar-day drift", () => {
   let taskId: string;
@@ -104,7 +145,7 @@ test.describe("Task.dueDate — no calendar-day drift", () => {
     await page.goto("/tasks");
     const row = page.getByRole("row", { name: /Date Drift Fixture Task/ });
     // The due cell reads "<date> · Overdue" for a past due date, so match the date within it (not the whole cell text).
-    await expect(row).toContainText(expectedText(PAST_DATE_ONLY));
+    await expect(row).toContainText(await expectedTextInBrowser(page, PAST_DATE_ONLY));
   });
 
   test("a null dueDate still renders the existing empty-state dash on the Task list", async ({ page }) => {
