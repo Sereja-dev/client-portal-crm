@@ -53,11 +53,12 @@ describe("reopenQuoteAction", () => {
     await cleanupTestData(fixtures);
   });
 
-  it("32 & 34. DECLINED -> DRAFT, clearing declinedAt/sentAt/recipient snapshot", async () => {
+  it("32 & 34. DECLINED -> DRAFT, clearing declinedAt/sentAt/recipient snapshot, preserving createdAt and issueDate", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
+    const beforeReopen = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
     await prisma.quote.update({
       where: { id: created.quoteId },
       data: {
@@ -78,6 +79,10 @@ describe("reopenQuoteAction", () => {
     expect(quote.sentAt).toBeNull();
     expect(quote.recipientName).toBeNull();
     expect(quote.recipientEmail).toBeNull();
+    // F1.2A — the Client Hub Quotes tab's own DRAFT "Created" date
+    // depends entirely on reopen never touching createdAt/issueDate.
+    expect(quote.createdAt).toEqual(beforeReopen.createdAt);
+    expect(quote.issueDate).toEqual(beforeReopen.issueDate);
 
     const activity = await prisma.activity.findFirst({
       where: { entityType: "QUOTE", entityId: created.quoteId, action: "STATUS_CHANGED" },

@@ -194,8 +194,10 @@ export type ClientQuoteRow = {
   convertedInvoiceId: string | null;
   total: import("@/generated/prisma/client").Prisma.Decimal;
   currency: string;
+  createdAt: Date;
   issueDate: Date;
   validUntil: Date | null;
+  archivedAt: Date | null;
 };
 
 /**
@@ -205,6 +207,16 @@ export type ClientQuoteRow = {
  * existing canonical `deriveQuoteStatusDisplay`/`QuoteStatusBadge` (the
  * same CONVERTED/EXPIRED derivation the Quotes list and read-only view
  * already use) rather than re-deriving a second, divergent status label.
+ * Archived Quotes are included, never silently hidden — matching
+ * `fetchClientContracts`'s own identical convention (archivedAt is
+ * orthogonal to status; an archived Quote still renders here, with the
+ * caller truthfully labeling it "Archived" beside its number, exactly
+ * like `ClientContractsTab` already does). This is intentionally
+ * different from the Sales -> Quotes list page (/quotes), whose own
+ * `archived` query param is a binary active/archived FILTER switching
+ * which set of rows is shown, not a per-row label — the Client Hub's
+ * own history view has no such filter and must show both states in one
+ * list, so it needs the per-row indicator instead.
  */
 export async function fetchClientQuotes(organizationId: string, clientId: string): Promise<ClientQuoteRow[]> {
   return prisma.quote.findMany({
@@ -219,8 +231,10 @@ export async function fetchClientQuotes(organizationId: string, clientId: string
       convertedInvoiceId: true,
       total: true,
       currency: true,
+      createdAt: true,
       issueDate: true,
       validUntil: true,
+      archivedAt: true,
     },
   });
 }
