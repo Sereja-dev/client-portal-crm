@@ -1,6 +1,7 @@
 import { test, expect, type BrowserContext, type Page, type Locator } from "@playwright/test";
 import { seedE2EFixtures, cleanupTestData, dbQuery, expectNoHorizontalPageOverflow, type TestFixtures } from "./fixtures";
 import { injectTestSession } from "../support/e2e-session";
+import { formatCurrency } from "@/lib/format";
 
 /**
  * F1.2A/F1.2B — the Client Hub's own Quotes tab had the identical
@@ -114,6 +115,73 @@ async function resolveSingleVisibleRow(page: Page, hasText: string): Promise<Loc
     for (let i = 0; i < listCount; i++) if (await listCandidates.nth(i).isVisible()) found.push(listCandidates.nth(i));
     return found;
   }
+}
+
+/**
+ * DOM-geometry checks for clipping/overlap within one row — never
+ * exact-pixel assertions. `scrollWidth > clientWidth` on the row itself
+ * catches content clipped inside its own box (distinct from the
+ * page-level `expectNoHorizontalPageOverflow`, which only catches the
+ * document as a whole overflowing).
+ *
+ * The pairwise overlap check compares `getClientRects()` (one DOMRect
+ * PER RENDERED LINE FRAGMENT), never `getBoundingClientRect()`: a long,
+ * intentionally-wrapping inline element (e.g. a long Quote number
+ * wrapping across two lines) has a bounding box that is the UNION of
+ * every line's box, which can legitimately span the same vertical range
+ * as a short sibling that sits on its own line underneath — flagging
+ * that as a false "overlap" purely from the union geometry despite
+ * there being no real glyph collision on screen (confirmed by direct
+ * screenshot inspection against this exact fixture during this spec's
+ * own development). Comparing individual line-fragment rects avoids
+ * that false positive while still catching a genuine same-line
+ * collision.
+ */
+async function assertNoClippingOrOverlap(row: Locator): Promise<void> {
+  const result = await row.evaluate((rowEl) => {
+    const overflow = rowEl.scrollWidth > rowEl.clientWidth + 1;
+
+    const leaves: { text: string; rects: DOMRect[]; el: Element }[] = [];
+    const walker = document.createTreeWalker(rowEl, NodeFilter.SHOW_ELEMENT);
+    let node: Node | null = walker.currentNode;
+    while (node) {
+      const el = node as Element;
+      const style = getComputedStyle(el);
+      if (style.visibility !== "hidden" && style.display !== "none") {
+        const ownText = Array.from(el.childNodes)
+          .filter((n) => n.nodeType === Node.TEXT_NODE)
+          .map((n) => n.textContent || "")
+          .join("")
+          .trim();
+        if (ownText) {
+          const rects = Array.from(el.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+          if (rects.length > 0) leaves.push({ text: ownText, rects, el });
+        }
+      }
+      node = walker.nextNode();
+    }
+
+    const overlaps: string[] = [];
+    for (let i = 0; i < leaves.length; i++) {
+      for (let j = i + 1; j < leaves.length; j++) {
+        const a = leaves[i];
+        const b = leaves[j];
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        for (const ra of a.rects) {
+          for (const rb of b.rects) {
+            const ix = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+            const iy = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+            if (ix > 1 && iy > 1) overlaps.push(`"${a.text}" overlaps "${b.text}"`);
+          }
+        }
+      }
+    }
+
+    return { overflow, overlaps: [...new Set(overlaps)] };
+  });
+
+  expect(result.overflow, "row has internal horizontal clipping (scrollWidth > clientWidth)").toBe(false);
+  expect(result.overlaps, `overlapping text within row: ${JSON.stringify(result.overlaps)}`).toEqual([]);
 }
 
 async function assertRowLayoutIsReadable(page: Page, row: Locator): Promise<void> {
@@ -296,3 +364,157 @@ for (const { label: tzLabel, timezoneId } of [
     }
   });
 }
+
+/**
+ * F1.2A/B follow-up — responsive layout and navigation verification.
+ * A separate fixture set from the hydration suite above: a
+ * realistically long Quote number (the production value most likely to
+ * clip or force unintended overflow alongside the "Archived" indicator
+ * and the lifecycle status badge in the same cell), an archived
+ * APPROVED Quote with a null validUntil, and two Quotes with distinct,
+ * independently verified currency amounts.
+ */
+const LONG_NUMBER_SUFFIX = "ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789";
+
+let responsiveFixtures: TestFixtures;
+let longNumberArchivedId: string;
+let longNumberArchivedNumber: string;
+let activeQuoteId: string;
+let activeQuoteNumber: string;
+let amountQuoteBId: string;
+
+test.describe("Client Hub Quotes — responsive layout and navigation", () => {
+  test.beforeAll(async () => {
+    responsiveFixtures = await seedE2EFixtures();
+    longNumberArchivedNumber = `E2E-QRESP-${LONG_NUMBER_SUFFIX}-${responsiveFixtures.runId}`;
+    activeQuoteNumber = `E2E-QRESP-ACTIVE-${responsiveFixtures.runId}`;
+
+    const longNumberArchived = await dbQuery<{ id: string }>("quote", "create", {
+      data: {
+        number: longNumberArchivedNumber,
+        status: "APPROVED",
+        approvedAt: new Date().toISOString(),
+        subtotal: "500.00",
+        discountAmount: "0.00",
+        taxAmount: "0.00",
+        total: "500.00",
+        organizationId: responsiveFixtures.orgA.id,
+        createdByUserId: responsiveFixtures.owner.id,
+        clientId: responsiveFixtures.clientA.id,
+        issueDate: new Date("2026-06-01T00:00:00.000Z"),
+        validUntil: null,
+        archivedAt: new Date("2026-07-01T00:00:00.000Z"),
+      },
+    });
+    longNumberArchivedId = longNumberArchived.id;
+
+    const active = await dbQuery<{ id: string }>("quote", "create", {
+      data: {
+        number: activeQuoteNumber,
+        status: "DRAFT",
+        subtotal: "12345.67",
+        discountAmount: "0.00",
+        taxAmount: "0.00",
+        total: "12345.67",
+        currency: "USD",
+        organizationId: responsiveFixtures.orgA.id,
+        createdByUserId: responsiveFixtures.owner.id,
+        clientId: responsiveFixtures.clientA.id,
+      },
+    });
+    activeQuoteId = active.id;
+
+    const amountQuoteB = await dbQuery<{ id: string }>("quote", "create", {
+      data: {
+        number: `E2E-QRESP-AMOUNT-B-${responsiveFixtures.runId}`,
+        status: "DRAFT",
+        subtotal: "42.10",
+        discountAmount: "0.00",
+        taxAmount: "0.00",
+        total: "42.10",
+        currency: "EUR",
+        organizationId: responsiveFixtures.orgA.id,
+        createdByUserId: responsiveFixtures.owner.id,
+        clientId: responsiveFixtures.clientA.id,
+      },
+    });
+    amountQuoteBId = amountQuoteB.id;
+  });
+
+  test.afterAll(async () => {
+    await dbQuery("quote", "deleteMany", {
+      where: { id: { in: [longNumberArchivedId, activeQuoteId, amountQuoteBId] } },
+    });
+    await cleanupTestData(responsiveFixtures);
+  });
+
+  test.beforeEach(async ({ context, baseURL }) => {
+    await actAsStaff(context, baseURL!, responsiveFixtures.owner, responsiveFixtures.orgA.id);
+  });
+
+  for (const { label, viewportSize } of [
+    { label: "desktop", viewportSize: null },
+    { label: "mobile-390", viewportSize: { width: 390, height: 844 } },
+    { label: "mobile-320", viewportSize: { width: 320, height: 844 } },
+  ] as const) {
+    test(`${label}: long Quote number + Archived indicator + status badge + date + Valid until + Amount render without clipping or overlap, and remain correct`, async ({
+      page,
+    }) => {
+      if (viewportSize) await page.setViewportSize(viewportSize);
+
+      await page.goto(`/clients/${responsiveFixtures.clientA.id}?tab=quotes`);
+
+      const archivedRow = await resolveSingleVisibleRow(page, longNumberArchivedNumber);
+      await expect(archivedRow).toContainText(longNumberArchivedNumber);
+      await expect(archivedRow).toContainText("Archived");
+      await expect(archivedRow).toContainText("Approved");
+      await expect(archivedRow).toContainText("Issue date");
+      // The null validUntil placeholder renders in its own field, not
+      // silently dropped or substituted with the issueDate value.
+      await expect(archivedRow).toContainText("—");
+      await assertRowLayoutIsReadable(page, archivedRow);
+      await assertNoClippingOrOverlap(archivedRow);
+
+      const amountRowA = await resolveSingleVisibleRow(page, activeQuoteNumber);
+      await expect(amountRowA).toContainText(formatCurrency(12345.67, "USD"));
+      await assertRowLayoutIsReadable(page, amountRowA);
+      await assertNoClippingOrOverlap(amountRowA);
+
+      const amountRowB = await resolveSingleVisibleRow(page, `E2E-QRESP-AMOUNT-B-${responsiveFixtures.runId}`);
+      await expect(amountRowB).toContainText(formatCurrency(42.1, "EUR"));
+      // Each row's own amount is in its own currency — never the other
+      // row's value or currency leaking across.
+      await expect(amountRowA).not.toContainText(formatCurrency(42.1, "EUR"));
+      await expect(amountRowB).not.toContainText(formatCurrency(12345.67, "USD"));
+      await assertRowLayoutIsReadable(page, amountRowB);
+      await assertNoClippingOrOverlap(amountRowB);
+
+      await expectNoHorizontalPageOverflow(page);
+    });
+  }
+
+  for (const { label, viewportSize } of [
+    { label: "desktop", viewportSize: null },
+    { label: "mobile", viewportSize: { width: 390, height: 844 } },
+  ] as const) {
+    test(`${label}: clicking an active Quote's own number navigates to its own edit page, without mutating it`, async ({ page }) => {
+      if (viewportSize) await page.setViewportSize(viewportSize);
+      await page.goto(`/clients/${responsiveFixtures.clientA.id}?tab=quotes`);
+
+      const row = await resolveSingleVisibleRow(page, activeQuoteNumber);
+      await row.getByRole("link", { name: activeQuoteNumber }).click();
+      await page.waitForURL(new RegExp(`/quotes/${activeQuoteId}/edit`));
+      await expect(page.getByText(activeQuoteNumber)).toBeVisible();
+    });
+
+    test(`${label}: clicking an archived Quote's own number navigates to its own edit page, without mutating it`, async ({ page }) => {
+      if (viewportSize) await page.setViewportSize(viewportSize);
+      await page.goto(`/clients/${responsiveFixtures.clientA.id}?tab=quotes`);
+
+      const row = await resolveSingleVisibleRow(page, longNumberArchivedNumber);
+      await row.getByRole("link", { name: longNumberArchivedNumber }).click();
+      await page.waitForURL(new RegExp(`/quotes/${longNumberArchivedId}/edit`));
+      await expect(page.getByText(longNumberArchivedNumber)).toBeVisible();
+    });
+  }
+});

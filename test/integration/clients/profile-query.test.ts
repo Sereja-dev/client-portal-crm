@@ -225,15 +225,32 @@ describe("Client Profile Hub — relationship tab query isolation", () => {
     expect(byNumber.get(`${PREFIX}-inv-2`)?.currency).toBe("EUR");
   });
 
-  it("Quotes: Client A only receives Client A's own quotes, cross-client rows excluded, each row keeps its own currency, archived quotes included with createdAt/archivedAt intact", async () => {
+  it("Quotes: Client A only receives Client A's own quotes, cross-client rows excluded, each row keeps its own currency, exact createdAt/issueDate/archivedAt values returned for both an active and an archived APPROVED record", async () => {
     const client = await createClient(fixtures.orgA.id);
     const otherClient = await createClient(fixtures.orgA.id);
 
-    async function createQuote(number: string, clientId: string, currency: string, archivedAt: Date | null = null) {
+    // Deliberately three distinct instants per row — a test that reused
+    // one value across createdAt/issueDate/archivedAt could pass even if
+    // fetchClientQuotes returned the wrong field under the right name.
+    const activeCreatedAt = new Date("2024-01-01T00:00:00.000Z");
+    const activeIssueDate = new Date("2024-02-01T00:00:00.000Z");
+    const archivedCreatedAt = new Date("2024-03-01T00:00:00.000Z");
+    const archivedIssueDate = new Date("2024-04-01T00:00:00.000Z");
+    const archivedAt = new Date("2024-05-01T00:00:00.000Z");
+
+    async function createQuote(
+      number: string,
+      clientId: string,
+      currency: string,
+      status: "DRAFT" | "APPROVED",
+      createdAt: Date,
+      issueDate: Date,
+      archivedAt: Date | null,
+    ) {
       return prisma.quote.create({
         data: {
           number,
-          status: "DRAFT",
+          status,
           subtotal: "20.00",
           discountAmount: "0.00",
           taxAmount: "0.00",
@@ -242,24 +259,127 @@ describe("Client Profile Hub — relationship tab query isolation", () => {
           organizationId: fixtures.orgA.id,
           createdByUserId: fixtures.owner.id,
           clientId,
+          createdAt,
+          issueDate,
           archivedAt,
         },
       });
     }
 
-    await createQuote(`${PREFIX}-q-1`, client.id, "USD");
-    await createQuote(`${PREFIX}-q-2`, client.id, "GBP");
-    await createQuote(`${PREFIX}-q-archived`, client.id, "USD", new Date());
-    await createQuote(`${PREFIX}-q-other`, otherClient.id, "USD");
+    await createQuote(`${PREFIX}-q-1`, client.id, "USD", "DRAFT", activeCreatedAt, activeIssueDate, null);
+    await createQuote(`${PREFIX}-q-2`, client.id, "GBP", "DRAFT", activeCreatedAt, activeIssueDate, null);
+    await createQuote(`${PREFIX}-q-archived`, client.id, "USD", "APPROVED", archivedCreatedAt, archivedIssueDate, archivedAt);
+    await createQuote(`${PREFIX}-q-other`, otherClient.id, "USD", "DRAFT", activeCreatedAt, activeIssueDate, null);
 
     const rows = await fetchClientQuotes(fixtures.orgA.id, client.id);
     expect(rows.map((r) => r.number).sort()).toEqual([`${PREFIX}-q-1`, `${PREFIX}-q-2`, `${PREFIX}-q-archived`].sort());
     const byNumber = new Map(rows.map((r) => [r.number, r]));
-    expect(byNumber.get(`${PREFIX}-q-1`)?.currency).toBe("USD");
-    expect(byNumber.get(`${PREFIX}-q-2`)?.currency).toBe("GBP");
-    expect(byNumber.get(`${PREFIX}-q-1`)?.archivedAt).toBeNull();
-    expect(byNumber.get(`${PREFIX}-q-archived`)?.archivedAt).not.toBeNull();
-    expect(byNumber.get(`${PREFIX}-q-1`)?.createdAt).toBeInstanceOf(Date);
+
+    const active = byNumber.get(`${PREFIX}-q-1`);
+    expect(active).toBeDefined();
+    if (!active) throw new Error("unreachable");
+    expect(active.currency).toBe("USD");
+    expect(active.createdAt).toEqual(activeCreatedAt);
+    expect(active.issueDate).toEqual(activeIssueDate);
+    expect(active.archivedAt).toBeNull();
+
+    const other = byNumber.get(`${PREFIX}-q-2`);
+    expect(other).toBeDefined();
+    if (!other) throw new Error("unreachable");
+    expect(other.currency).toBe("GBP");
+
+    const archived = byNumber.get(`${PREFIX}-q-archived`);
+    expect(archived).toBeDefined();
+    if (!archived) throw new Error("unreachable");
+    expect(archived.status).toBe("APPROVED");
+    expect(archived.createdAt).toEqual(archivedCreatedAt);
+    expect(archived.issueDate).toEqual(archivedIssueDate);
+    expect(archived.archivedAt).toEqual(archivedAt);
+  });
+
+  it("Quotes: cross-organization isolation — Organization A's Client Hub never receives Organization B's quotes, even for an identically-named client", async () => {
+    const client = await createClient(fixtures.orgA.id);
+    const foreignOrgClient = await prisma.client.create({
+      data: { name: uniqueName(), organizationId: fixtures.orgB.id, userId: fixtures.orgBOwner.id },
+    });
+
+    await prisma.quote.create({
+      data: {
+        number: `${PREFIX}-q-org-a`,
+        status: "DRAFT",
+        subtotal: "20.00",
+        discountAmount: "0.00",
+        taxAmount: "0.00",
+        total: "20.00",
+        organizationId: fixtures.orgA.id,
+        createdByUserId: fixtures.owner.id,
+        clientId: client.id,
+      },
+    });
+    await prisma.quote.create({
+      data: {
+        number: `${PREFIX}-q-org-b`,
+        status: "DRAFT",
+        subtotal: "20.00",
+        discountAmount: "0.00",
+        taxAmount: "0.00",
+        total: "20.00",
+        organizationId: fixtures.orgB.id,
+        createdByUserId: fixtures.orgBOwner.id,
+        clientId: foreignOrgClient.id,
+      },
+    });
+
+    const rows = await fetchClientQuotes(fixtures.orgA.id, client.id);
+    expect(rows.map((r) => r.number)).toEqual([`${PREFIX}-q-org-a`]);
+
+    // The same clientId genuinely exists under Organization B too (a
+    // real cross-tenant id collision, not merely a different client) —
+    // fetchClientQuotes must still return nothing for it under orgA's
+    // own organizationId, and the correct one row under orgB's.
+    const rowsUnderOtherOrgSameClientId = await fetchClientQuotes(fixtures.orgB.id, foreignOrgClient.id);
+    expect(rowsUnderOtherOrgSameClientId.map((r) => r.number)).toEqual([`${PREFIX}-q-org-b`]);
+  });
+
+  it("Quotes: results are returned in the query's own createdAt-descending order, not re-sorted by this test", async () => {
+    const client = await createClient(fixtures.orgA.id);
+
+    const oldest = new Date("2024-01-01T00:00:00.000Z");
+    const middle = new Date("2024-06-01T00:00:00.000Z");
+    const newest = new Date("2024-12-01T00:00:00.000Z");
+
+    async function createQuote(number: string, createdAt: Date) {
+      return prisma.quote.create({
+        data: {
+          number,
+          status: "DRAFT",
+          subtotal: "20.00",
+          discountAmount: "0.00",
+          taxAmount: "0.00",
+          total: "20.00",
+          organizationId: fixtures.orgA.id,
+          createdByUserId: fixtures.owner.id,
+          clientId: client.id,
+          createdAt,
+        },
+      });
+    }
+
+    // Created in a deliberately scrambled order — if fetchClientQuotes
+    // ever dropped its own orderBy, this would return in insertion
+    // order (oldest, newest, middle) rather than createdAt-descending.
+    await createQuote(`${PREFIX}-q-order-oldest`, oldest);
+    await createQuote(`${PREFIX}-q-order-newest`, newest);
+    await createQuote(`${PREFIX}-q-order-middle`, middle);
+
+    const rows = await fetchClientQuotes(fixtures.orgA.id, client.id);
+    // Read directly in the order returned — never sorted here first,
+    // which would defeat the point of an ordering assertion.
+    expect(rows.map((r) => r.number)).toEqual([
+      `${PREFIX}-q-order-newest`,
+      `${PREFIX}-q-order-middle`,
+      `${PREFIX}-q-order-oldest`,
+    ]);
   });
 
   it("Contracts: Client A only receives Client A's own contracts, cross-client rows excluded, archived contracts included with archivedAt intact", async () => {

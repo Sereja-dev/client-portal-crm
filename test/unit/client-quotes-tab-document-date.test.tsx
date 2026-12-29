@@ -119,12 +119,33 @@ describe("ClientQuotesTab — draft creation date vs. document issue date (F1.2A
     expect(html).not.toContain("Expired");
   });
 
-  it("a reopened quote (back to DRAFT after being SENT) displays Created/createdAt again — reopening never changes createdAt or issueDate", () => {
-    const createdAt = new Date("2026-02-01T00:00:00.000Z");
-    const issueDate = new Date("2026-02-01T00:00:00.000Z");
-    const html = renderTab([quoteRow({ status: "DRAFT", createdAt, issueDate })]);
-    expect(html).toContain("Created");
-    expect(html).toContain(createdDate(createdAt));
+  it("a reopened quote (back to DRAFT after being SENT) displays Created/createdAt again, never the document issueDate — createdAt, issueDate and validUntil are three deliberately distinct values here, so a swapped date-field selection could not coincidentally pass", () => {
+    const createdAt = new Date("2026-01-01T00:00:00.000Z");
+    // The quote's own document dates from when it was previously SENT —
+    // genuinely distinct from createdAt and from each other, and still
+    // present on the row (reopening clears neither).
+    const issueDate = new Date("2026-02-15T00:00:00.000Z");
+    const validUntil = new Date("2026-03-01T00:00:00.000Z");
+    const html = renderTab([quoteRow({ status: "DRAFT", createdAt, issueDate, validUntil })]);
+
+    const trFragments = topLevelFragments(html, "tr").slice(1);
+    const cardFragments = topLevelFragments(html, "li");
+    expect(trFragments).toHaveLength(1);
+    expect(cardFragments).toHaveLength(1);
+
+    for (const [representation, fragment] of [
+      ["desktop <tr>", trFragments[0]],
+      ["mobile <li>", cardFragments[0]],
+    ] as const) {
+      expect(fragment, representation).toContain("Created");
+      expect(fragment, representation).toContain(createdDate(createdAt));
+      expect(fragment, representation).toContain("Draft");
+      expect(fragment, representation).not.toContain("Issue date");
+      expect(fragment, representation).not.toContain(docDate(issueDate));
+      // validUntil is shown in its own, separate field regardless of
+      // status — reopening must not hide or blank it out.
+      expect(fragment, representation).toContain(docDate(validUntil));
+    }
   });
 
   it("SENT: both the desktop cell and the mobile field pair the label 'Issue date' with the actual issueDate, never createdAt, and the status badge remains 'Sent'", () => {
