@@ -16,7 +16,7 @@ import { getCompanyProfile } from "@/lib/organization-setup/company-profile";
 import { getSupportedInvoiceCurrencies } from "@/lib/invoices/currencies";
 import { formatDateOnly } from "@/lib/invoices/date-only";
 import { isQuoteConverted, isQuoteExpired } from "@/lib/quotes/status";
-import { getOrganizationTimezone } from "@/lib/calendar-events/queries";
+import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
 import { updateQuoteAction } from "../../actions";
 
 export const metadata: Metadata = {
@@ -55,7 +55,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
   // F1.2C — this Quote's own owning organization's timezone; resolved
   // once, unconditionally (every branch below needs `expired`, computed
   // right after this).
-  const organizationTimezone = await getOrganizationTimezone(organizationId);
+  const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
 
   const converted = isQuoteConverted({ convertedInvoiceId: quote.convertedInvoiceId });
   const expired = isQuoteExpired({ status: quote.status, validUntil: quote.validUntil, organizationTimezone });
@@ -172,8 +172,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
               <QuoteLifecycleControls
                 quoteId={quote.id}
                 status={quote.status}
-                validUntil={quote.validUntil}
-                organizationTimezone={organizationTimezone}
+                expired={expired}
                 convertedInvoiceId={quote.convertedInvoiceId}
                 archivedAt={quote.archivedAt}
                 clientId={null}
@@ -214,6 +213,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
               quoteId={quote.id}
               archivedAt={quote.archivedAt}
               organizationTimezone={organizationTimezone}
+              expired={expired}
               companyDisplayName={companyDisplayName}
               readOnly={{
                 number: quote.number,
@@ -296,8 +296,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
         <QuoteLifecycleControls
           quoteId={quote.id}
           status={quote.status}
-          validUntil={quote.validUntil}
-          organizationTimezone={organizationTimezone}
+          expired={expired}
           convertedInvoiceId={quote.convertedInvoiceId}
           archivedAt={quote.archivedAt}
           clientId={canConvert ? quote.clientId : null}

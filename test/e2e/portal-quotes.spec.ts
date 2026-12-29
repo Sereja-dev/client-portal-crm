@@ -166,11 +166,17 @@ test.describe("Approve / decline", () => {
     }
   });
 
-  test("F1.2C — a SENT quote whose validUntil is TODAY still shows decision buttons on the real Portal page (the previously-shipped bare instant comparison showed Expired, with no decision buttons, for all but the first instant of the day)", async ({
+  // F1.2C pre-push hardening §3 — see test/e2e/quotes.spec.ts's own
+  // identical header comment: the exact boundary is proven
+  // deterministically at the integration layer
+  // (test/integration/quotes/portal-decision.test.ts); this E2E test
+  // uses a safely-buffered near-term date rather than literal "today" to
+  // avoid any risk of the test itself racing real UTC midnight.
+  test("F1.2C — a SENT quote still within its own validity window still shows decision buttons on the real Portal page", async ({
     page,
   }) => {
-    const today = new Date().toISOString().slice(0, 10);
-    const quote = await seedQuote({ status: "SENT", sentAt: new Date().toISOString(), validUntil: `${today}T00:00:00.000Z` });
+    const nearTermValidUntil = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const quote = await seedQuote({ status: "SENT", sentAt: new Date().toISOString(), validUntil: `${nearTermValidUntil}T00:00:00.000Z` });
     try {
       await page.goto(`/portal/quotes/${quote.id}`);
       await expect(page.getByText("Expired", { exact: true })).not.toBeVisible();

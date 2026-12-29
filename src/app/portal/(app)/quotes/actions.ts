@@ -7,7 +7,7 @@ import { checkRateLimit, PORTAL_QUOTE_DECISION_LIMIT } from "@/lib/rate-limit";
 import { createActivity } from "@/lib/activity/create-activity";
 import { buildQuoteStatusChangeMetadata } from "@/lib/activity/quote-metadata";
 import { isQuoteConverted, isQuoteExpired } from "@/lib/quotes/status";
-import { getOrganizationTimezone } from "@/lib/calendar-events/queries";
+import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
 
 /**
  * Quotes / Estimates Phase 4 (Client Portal approval/decline). Both
@@ -63,7 +63,7 @@ async function transitionPortalQuote(
   // server's ambient zone, this Portal viewer's browser zone, or any
   // other organization's); a single read, outside the transaction below
   // since OrganizationProfile.timezone is never written by it.
-  const organizationTimezone = await getOrganizationTimezone(organizationId);
+  const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
 
   const outcome = await prisma.$transaction(async (tx) => {
     const existing = await tx.quote.findFirst({

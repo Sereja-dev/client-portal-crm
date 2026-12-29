@@ -112,7 +112,16 @@ describe("Quotes list query (§C/§T)", () => {
     await cleanupTestData(fixtures);
   });
 
-  async function idsFor(paramsInput: Record<string, string | undefined> = {}, organizationToday?: Date) {
+  // F1.2C pre-push hardening §2 — buildQuoteWhere's own organizationToday
+  // is now a required parameter (no silent `new Date()` default inside
+  // production code); this helper's own default preserves the real
+  // wall clock only as ITS OWN test convenience, exactly matching the
+  // pre-existing "9a" test's own fixtures below (sentQuote one real day
+  // out, expiredQuote years in the past) — neither is anywhere near a
+  // calendar-day boundary, so this carries none of the midnight-crossing
+  // risk the new, boundary-exact F1.2C test further below deliberately
+  // avoids by always passing its own explicit, fixed organizationToday.
+  async function idsFor(paramsInput: Record<string, string | undefined> = {}, organizationToday: Date = new Date()) {
     const params = parseQuoteListParams(paramsInput);
     const where = buildQuoteWhere(fixtures.orgA.id, params, organizationToday);
     const orderBy = buildQuoteOrderBy(params);

@@ -187,7 +187,13 @@ test.describe("Finance Overview", () => {
     await expect(quotesCard).not.toContainText("$");
   });
 
-  test("F1.2C — a SENT quote whose validUntil is TODAY still counts as awaiting approval on the real rendered page (the previously-shipped bare instant comparison excluded it for all but the first instant of the day)", async ({
+  // F1.2C pre-push hardening §3 — see test/e2e/quotes.spec.ts's own
+  // identical header comment: the exact boundary is proven
+  // deterministically at the integration layer
+  // (test/integration/finance/overview.test.ts); this E2E test uses a
+  // safely-buffered near-term date rather than literal "today" to avoid
+  // any risk of the test itself racing real UTC midnight.
+  test("F1.2C — a SENT quote still within its own validity window still counts as awaiting approval on the real rendered page", async ({
     context,
     baseURL,
     page,
@@ -198,7 +204,7 @@ test.describe("Finance Overview", () => {
     const quotesCard = page.getByText("Quotes awaiting approval").locator("..");
     const before = await quotesCard.textContent();
 
-    const today = new Date().toISOString().slice(0, 10);
+    const nearTermValidUntil = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const boundaryQuote = await dbQuery<{ id: string }>("quote", "create", {
       data: {
         number: `FO-Q-BOUNDARY-${Date.now()}`,
@@ -209,7 +215,7 @@ test.describe("Finance Overview", () => {
         createdByUserId: fixtures.owner.id,
         status: "SENT",
         sentAt: new Date().toISOString(),
-        validUntil: `${today}T00:00:00.000Z`,
+        validUntil: `${nearTermValidUntil}T00:00:00.000Z`,
       },
     });
     extraQuoteIds = [boundaryQuote.id];

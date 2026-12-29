@@ -1,9 +1,31 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { createQuoteAction, sendQuoteAction } from "@/app/(dashboard)/quotes/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { actAs, resetAuthMock } from "../../support/auth-mock";
+
+/**
+ * F1.2C pre-push hardening §3 — every exact-boundary test below uses
+ * `vi.useFakeTimers({ toFake: ["Date"] })` + `vi.setSystemTime(...)`,
+ * never the real wall clock, so these are fully deterministic
+ * regardless of when the suite actually runs — zero risk of the test
+ * itself crossing organization-local midnight mid-run (the exact class
+ * of flakiness this corrects). Only `Date`/`Date.now()` is faked —
+ * `setTimeout`/`setInterval`/`performance.now()` stay real, so the
+ * actual async database I/O these integration tests perform is
+ * unaffected (a full `vi.useFakeTimers()` with no `toFake` filter can
+ * stall real async I/O that itself relies on a real timer internally).
+ */
+async function withFixedSystemTime<T>(instant: Date, run: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(instant);
+  try {
+    return await run();
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 /**
  * Quotes / Estimates Phase 2 — sendQuoteAction. Covers RETURN FORMAT §T
@@ -171,20 +193,110 @@ describe("sendQuoteAction", () => {
     expect(result.ok).toBe(true);
   });
 
-  it("F1.2C — a Quote whose validUntil is TODAY still sends successfully, any time of day (the previously-shipped bare instant comparison rejected this for all but the first instant of the day)", async () => {
+  it("F1.2C — a Quote whose validUntil is the server's exact current UTC calendar day still sends successfully, right up to the final millisecond of that day", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const today = new Date().toISOString().slice(0, 10);
     const created = await createQuoteAction(
-      baseInput({ clientId: fixtures.clientA.id, issueDate: today, validUntil: today }),
+      baseInput({ clientId: fixtures.clientA.id, issueDate: "2026-06-15", validUntil: "2026-06-15" }),
     );
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
-    const result = await sendQuoteAction(created.quoteId);
+    const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => sendQuoteAction(created.quoteId));
     expect(result.ok).toBe(true);
 
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
     expect(quote.status).toBe("SENT");
+  });
+
+  it("F1.2C — rejected at the exact first millisecond after validUntil's own UTC calendar day ends", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(
+      baseInput({ clientId: fixtures.clientA.id, issueDate: "2026-06-15", validUntil: "2026-06-15" }),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => sendQuoteAction(created.quoteId));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("invalid_transition");
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.status).toBe("DRAFT");
+  });
+
+  // F1.2C §6 — the identical validUntil, the identical reference instant,
+  // through the real action, under each organization's own persisted
+  // timezone — never a shared ambient ("UTC ends up being whatever the
+  // server happens to be") ones.
+  for (const { timeZone, country, label } of [
+    { timeZone: "Asia/Bangkok", country: "TH", label: "Asia/Bangkok" },
+    { timeZone: "America/Los_Angeles", country: "US", label: "America/Los_Angeles" },
+  ]) {
+    it(`F1.2C — ${label}: sends up to its own local midnight, rejected the instant after, under the SAME reference instants an organization in a different zone would disagree with`, async () => {
+      actAs(fixtures.owner, fixtures.orgA.id);
+      await prisma.organizationProfile.upsert({
+        where: { organizationId: fixtures.orgA.id },
+        create: { organizationId: fixtures.orgA.id, legalName: "Send TZ Test", country, currency: "USD", timezone: timeZone },
+        update: { timezone: timeZone },
+      });
+
+      try {
+        const stillValid = await createQuoteAction(
+          baseInput({ clientId: fixtures.clientA.id, issueDate: "2026-01-15", validUntil: "2026-01-15" }),
+        );
+        expect(stillValid.ok).toBe(true);
+        if (!stillValid.ok) return;
+        // The exact America/Los_Angeles boundary instant from the task's
+        // own explicit example; Asia/Bangkok's own boundary is 15 hours
+        // earlier in UTC — both checked against a reference instant
+        // confirmed (F1.2C unit tests) to still be within 2026-01-15 in
+        // that organization's own zone.
+        const stillValidReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T16:59:59.999Z") : new Date("2026-01-16T07:59:59.999Z");
+        const resultStillValid = await withFixedSystemTime(stillValidReference, () => sendQuoteAction(stillValid.quoteId));
+        expect(resultStillValid.ok).toBe(true);
+
+        const nowExpired = await createQuoteAction(
+          baseInput({ clientId: fixtures.clientA.id, issueDate: "2026-01-15", validUntil: "2026-01-15" }),
+        );
+        expect(nowExpired.ok).toBe(true);
+        if (!nowExpired.ok) return;
+        const expiredReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T17:00:00.000Z") : new Date("2026-01-16T08:00:00.000Z");
+        const resultExpired = await withFixedSystemTime(expiredReference, () => sendQuoteAction(nowExpired.quoteId));
+        expect(resultExpired.ok).toBe(false);
+      } finally {
+        await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
+      }
+    });
+  }
+
+  // F1.2C §6 — a real database-backed boundary scenario covering a DST
+  // transition: America/Los_Angeles springs forward (2am PST -> 3am PDT)
+  // on 2026-03-08, making that one calendar day only 23 hours long
+  // (2026-03-08T08:00:00.000Z through 2026-03-09T06:59:59.999Z,
+  // independently confirmed in the F1.2C unit tests). A fixed-24-hour-
+  // duration implementation would miscompute this boundary; this proves
+  // the real sendQuoteAction does not.
+  it("F1.2C — DST spring-forward (America/Los_Angeles): a Quote valid through the short 23-hour day still sends right up to its own real local midnight", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    await prisma.organizationProfile.upsert({
+      where: { organizationId: fixtures.orgA.id },
+      create: { organizationId: fixtures.orgA.id, legalName: "Send DST Test", country: "US", currency: "USD", timezone: "America/Los_Angeles" },
+      update: { timezone: "America/Los_Angeles" },
+    });
+
+    try {
+      const created = await createQuoteAction(
+        baseInput({ clientId: fixtures.clientA.id, issueDate: "2026-03-08", validUntil: "2026-03-08" }),
+      );
+      expect(created.ok).toBe(true);
+      if (!created.ok) return;
+
+      const result = await withFixedSystemTime(new Date("2026-03-09T06:59:59.999Z"), () => sendQuoteAction(created.quoteId));
+      expect(result.ok).toBe(true);
+    } finally {
+      await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
+    }
   });
 
   it("30. a non-DRAFT Quote cannot be sent", async () => {

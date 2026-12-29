@@ -6,6 +6,8 @@ import {
   isQuoteEditable,
   isQuoteApprovable,
   organizationCalendarDate,
+  isUsableTimezone,
+  isValidUntilPast,
 } from "@/lib/quotes/status";
 
 /**
@@ -261,6 +263,66 @@ describe("organizationCalendarDate", () => {
     expect(organizationCalendarDate(now, null)).toEqual(expected);
     expect(organizationCalendarDate(now, "")).toEqual(expected);
     expect(organizationCalendarDate(now, "Not/AZone")).toEqual(expected);
+  });
+
+  /**
+   * F1.2C pre-push hardening §4 — independently confirmed (disposable
+   * `node -e`/`Intl` probes, not this production code) that "UTC" itself
+   * and legacy aliases such as "US/Pacific" are each accepted by
+   * `Intl.DateTimeFormat` and resolve to a real, correct zone, despite
+   * being absent from `Intl.supportedValuesOf("timeZone")` on this exact
+   * runtime — so a stored value of either must NOT silently fall back to
+   * a (here, coincidentally identical) UTC default; it must actually use
+   * the real zone.
+   */
+  it("correctly uses a valid legacy alias (e.g. US/Pacific) rather than silently falling back to UTC merely because it is absent from supportedValuesOf", () => {
+    // US/Pacific resolves to America/Los_Angeles — independently
+    // confirmed the same boundary instants as the America/Los_Angeles
+    // isQuoteExpired test above: still 2026-01-15 at 07:59:59.999Z the
+    // next UTC day, already 2026-01-16 at 08:00:00.000Z.
+    expect(organizationCalendarDate(new Date("2026-01-16T07:59:59.999Z"), "US/Pacific")).toEqual(
+      new Date("2026-01-15T00:00:00.000Z"),
+    );
+    expect(organizationCalendarDate(new Date("2026-01-16T08:00:00.000Z"), "US/Pacific")).toEqual(
+      new Date("2026-01-16T00:00:00.000Z"),
+    );
+  });
+
+  it("correctly uses the literal string \"UTC\" (not merely coincidentally matching the fallback) despite its own absence from supportedValuesOf", () => {
+    expect(organizationCalendarDate(new Date("2026-01-15T23:59:59.999Z"), "UTC")).toEqual(new Date("2026-01-15T00:00:00.000Z"));
+    expect(organizationCalendarDate(new Date("2026-01-16T00:00:00.000Z"), "UTC")).toEqual(new Date("2026-01-16T00:00:00.000Z"));
+  });
+});
+
+describe("isUsableTimezone", () => {
+  it("accepts canonical IANA identifiers", () => {
+    expect(isUsableTimezone("UTC")).toBe(true);
+    expect(isUsableTimezone("Asia/Bangkok")).toBe(true);
+    expect(isUsableTimezone("America/Los_Angeles")).toBe(true);
+  });
+
+  it("accepts legacy/backward-compatible aliases Intl.DateTimeFormat still resolves, even though they are absent from Intl.supportedValuesOf(\"timeZone\") on this runtime", () => {
+    expect(Intl.supportedValuesOf("timeZone").includes("US/Pacific")).toBe(false);
+    expect(isUsableTimezone("US/Pacific")).toBe(true);
+    expect(Intl.supportedValuesOf("timeZone").includes("UTC")).toBe(false);
+    expect(isUsableTimezone("UTC")).toBe(true);
+  });
+
+  it("rejects a genuinely invalid/unrecognized value", () => {
+    expect(isUsableTimezone("Not/AZone")).toBe(false);
+    expect(isUsableTimezone("")).toBe(false);
+  });
+});
+
+describe("isValidUntilPast", () => {
+  it("is false for a null validUntil, regardless of organizationToday", () => {
+    expect(isValidUntilPast(null, new Date("2099-01-01T00:00:00.000Z"))).toBe(false);
+  });
+
+  it("is true exactly when validUntil's own instant is strictly before organizationToday's", () => {
+    const validUntil = new Date("2026-01-15T00:00:00.000Z");
+    expect(isValidUntilPast(validUntil, new Date("2026-01-15T00:00:00.000Z"))).toBe(false);
+    expect(isValidUntilPast(validUntil, new Date("2026-01-16T00:00:00.000Z"))).toBe(true);
   });
 });
 

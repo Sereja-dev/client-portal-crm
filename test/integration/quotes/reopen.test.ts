@@ -1,9 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { createQuoteAction, reopenQuoteAction } from "@/app/(dashboard)/quotes/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { actAs, resetAuthMock } from "../../support/auth-mock";
+
+/** F1.2C pre-push hardening §3 — see test/integration/quotes/send.test.ts's own identical helper doc comment. */
+async function withFixedSystemTime<T>(instant: Date, run: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(instant);
+  try {
+    return await run();
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 /**
  * Quotes / Estimates Phase 2 — reopenQuoteAction. Covers RETURN FORMAT §T
@@ -97,17 +108,16 @@ describe("reopenQuoteAction", () => {
     expect(quote.recipientEmail).toBeNull();
   });
 
-  it("F1.2C — a SENT Quote whose validUntil is TODAY is not yet expired and cannot use reopen (the previously-shipped bare instant comparison treated it as already-expired for all but the first instant of the day)", async () => {
+  it("F1.2C — a SENT Quote still within its own validUntil UTC calendar day (up to its final millisecond) is not yet expired and cannot use reopen", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const today = new Date().toISOString().slice(0, 10);
     const created = await createQuoteAction(
-      baseInput({ clientId: fixtures.clientA.id, issueDate: today, validUntil: today }),
+      baseInput({ clientId: fixtures.clientA.id, issueDate: "2026-06-15", validUntil: "2026-06-15" }),
     );
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
 
-    const result = await reopenQuoteAction(created.quoteId);
+    const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => reopenQuoteAction(created.quoteId));
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("invalid_transition");
@@ -115,6 +125,57 @@ describe("reopenQuoteAction", () => {
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
     expect(quote.status).toBe("SENT");
   });
+
+  it("F1.2C — reopenable at the exact first millisecond after validUntil's own UTC calendar day ends", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(
+      baseInput({ clientId: fixtures.clientA.id, issueDate: "2026-06-15", validUntil: "2026-06-15" }),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
+
+    const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => reopenQuoteAction(created.quoteId));
+    expect(result.ok).toBe(true);
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.status).toBe("DRAFT");
+  });
+
+  // F1.2C §6/§7 — the identical validUntil and reference instant, through
+  // the real action, under each organization's own persisted timezone.
+  for (const { timeZone, country, label } of [
+    { timeZone: "Asia/Bangkok", country: "TH", label: "Asia/Bangkok" },
+    { timeZone: "America/Los_Angeles", country: "US", label: "America/Los_Angeles" },
+  ]) {
+    it(`F1.2C — ${label}: not reopenable while still within its own local day, reopenable the instant after`, async () => {
+      actAs(fixtures.owner, fixtures.orgA.id);
+      await prisma.organizationProfile.upsert({
+        where: { organizationId: fixtures.orgA.id },
+        create: { organizationId: fixtures.orgA.id, legalName: "Reopen TZ Test", country, currency: "USD", timezone: timeZone },
+        update: { timezone: timeZone },
+      });
+
+      try {
+        const created = await createQuoteAction(
+          baseInput({ clientId: fixtures.clientA.id, issueDate: "2026-01-15", validUntil: "2026-01-15" }),
+        );
+        expect(created.ok).toBe(true);
+        if (!created.ok) return;
+        await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
+
+        const stillValidReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T16:59:59.999Z") : new Date("2026-01-16T07:59:59.999Z");
+        const notYetExpired = await withFixedSystemTime(stillValidReference, () => reopenQuoteAction(created.quoteId));
+        expect(notYetExpired.ok).toBe(false);
+
+        const expiredReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T17:00:00.000Z") : new Date("2026-01-16T08:00:00.000Z");
+        const nowExpired = await withFixedSystemTime(expiredReference, () => reopenQuoteAction(created.quoteId));
+        expect(nowExpired.ok).toBe(true);
+      } finally {
+        await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
+      }
+    });
+  }
 
   it("35. an APPROVED Quote cannot reopen", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);

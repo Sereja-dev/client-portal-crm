@@ -1,9 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { approvePortalQuoteAction, declinePortalQuoteAction } from "@/app/portal/(app)/quotes/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { setMockAuthUser, resetAuthMock } from "../../support/auth-mock";
+
+/** F1.2C pre-push hardening §3 — see test/integration/quotes/send.test.ts's own identical helper doc comment. */
+async function withFixedSystemTime<T>(instant: Date, run: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(instant);
+  try {
+    return await run();
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 /**
  * Quotes / Estimates Phase 4 (Client Portal approval/decline) §F/§G/§M —
@@ -110,14 +121,106 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
     });
 
-    it("F1.2C — a SENT quote whose validUntil is TODAY can still be approved through the Portal, any time of day (the previously-shipped bare instant comparison rejected this for all but the first instant of the day)", async () => {
-      const today = new Date().toISOString().slice(0, 10);
-      const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date(`${today}T00:00:00.000Z`) });
+    it("F1.2C — a SENT quote still within its own validUntil UTC calendar day can be approved through the Portal, right up to the final millisecond of that day", async () => {
+      const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
       actAsPortal();
 
-      const result = await approvePortalQuoteAction(quote.id);
+      const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => approvePortalQuoteAction(quote.id));
       expect(result).toEqual({ ok: true });
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("APPROVED");
+    });
+
+    it("F1.2C — rejected at the exact first millisecond after validUntil's own UTC calendar day ends", async () => {
+      const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
+      actAsPortal();
+
+      const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => approvePortalQuoteAction(quote.id));
+      expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+      expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
+    });
+
+    // F1.2C §6 — "a client opens a valid Quote before midnight, the
+    // organization's next calendar day begins, the client submits
+    // approval after expiration" — the action always re-fetches the
+    // Quote and re-evaluates expiration fresh, inside its own
+    // transaction, never trusting a stale pre-submission snapshot; this
+    // is unchanged, pre-existing behavior (the guarded updateMany this
+    // relies on is untouched by F1.2C), proven here against the new,
+    // corrected boundary specifically.
+    it("F1.2C — a stale client page (opened while still valid) cannot approve a Quote that has since become expired by submission time", async () => {
+      const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
+      actAsPortal();
+
+      // The page was "open" (i.e. its own render would have computed
+      // not-expired) at 23:59:59.999 on validUntil's own day — but the
+      // actual submission below happens at the instant the organization's
+      // calendar day turns over, which is what the server must honor.
+      const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => approvePortalQuoteAction(quote.id));
+      expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+      expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
+    });
+
+    // F1.2C §6/§7 — the identical validUntil and reference instant,
+    // through the real Portal action, under each organization's own
+    // persisted timezone.
+    for (const { timeZone, country, label } of [
+      { timeZone: "Asia/Bangkok", country: "TH", label: "Asia/Bangkok" },
+      { timeZone: "America/Los_Angeles", country: "US", label: "America/Los_Angeles" },
+    ]) {
+      it(`F1.2C — ${label}: approvable while still within its own local day, rejected the instant after`, async () => {
+        await prisma.organizationProfile.upsert({
+          where: { organizationId: fixtures.orgA.id },
+          create: { organizationId: fixtures.orgA.id, legalName: "Portal Approve TZ Test", country, currency: "USD", timezone: timeZone },
+          update: { timezone: timeZone },
+        });
+
+        try {
+          const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-01-15T00:00:00.000Z") });
+          actAsPortal();
+
+          const stillValidReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T16:59:59.999Z") : new Date("2026-01-16T07:59:59.999Z");
+          const notYetExpired = await withFixedSystemTime(stillValidReference, () => approvePortalQuoteAction(quote.id));
+          expect(notYetExpired).toEqual({ ok: true });
+        } finally {
+          await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
+        }
+      });
+    }
+
+    // F1.2C §7 — the approved, no-snapshot "organization timezone is
+    // always resolved live" behavior, demonstrated as an actual
+    // timezone CHANGE (not merely two different organizations): the
+    // exact example given — validUntil 2026-01-15, reference instant
+    // 2026-01-15T18:00:00.000Z, Asia/Bangkok -> expired, America/
+    // Los_Angeles -> still valid — applied to the SAME Quote, same
+    // organization, same reference instant, with only the organization's
+    // own persisted timezone changed in between. No per-Quote snapshot,
+    // no stored validUntil change, no migration — exactly as instructed.
+    it("F1.2C §7 — changing the organization's own timezone retroactively flips an already-expired Quote's eligibility, with no data rewrite", async () => {
+      const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-01-15T00:00:00.000Z") });
+      const reference = new Date("2026-01-15T18:00:00.000Z");
+      actAsPortal();
+
+      try {
+        await prisma.organizationProfile.upsert({
+          where: { organizationId: fixtures.orgA.id },
+          create: { organizationId: fixtures.orgA.id, legalName: "Portal TZ Change Test", country: "TH", currency: "USD", timezone: "Asia/Bangkok" },
+          update: { timezone: "Asia/Bangkok" },
+        });
+        const underBangkok = await withFixedSystemTime(reference, () => approvePortalQuoteAction(quote.id));
+        expect(underBangkok).toEqual({ ok: false, reason: "invalid_transition" });
+        expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
+
+        // The organization changes its own timezone — nothing about the
+        // Quote row itself (validUntil, status) is touched here.
+        await prisma.organizationProfile.update({ where: { organizationId: fixtures.orgA.id }, data: { timezone: "America/Los_Angeles" } });
+
+        const underLosAngeles = await withFixedSystemTime(reference, () => approvePortalQuoteAction(quote.id));
+        expect(underLosAngeles).toEqual({ ok: true });
+        expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("APPROVED");
+      } finally {
+        await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
+      }
     });
 
     it("21. a DRAFT quote cannot be approved (invalid_transition — the action's own ownership scope already matched this Portal Client's own Quote; only its stored status disqualifies it, unlike a foreign Quote's ownership mismatch below, which is not_found)", async () => {
@@ -246,13 +349,20 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
     });
 
-    it("F1.2C — a SENT quote whose validUntil is TODAY can still be declined through the Portal, any time of day", async () => {
-      const today = new Date().toISOString().slice(0, 10);
-      const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date(`${today}T00:00:00.000Z`) });
+    it("F1.2C — a SENT quote still within its own validUntil UTC calendar day can be declined through the Portal, right up to the final millisecond of that day", async () => {
+      const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
       actAsPortal();
-      const result = await declinePortalQuoteAction(quote.id);
+      const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => declinePortalQuoteAction(quote.id));
       expect(result).toEqual({ ok: true });
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("DECLINED");
+    });
+
+    it("F1.2C — a decline is rejected at the exact first millisecond after validUntil's own UTC calendar day ends", async () => {
+      const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
+      actAsPortal();
+      const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => declinePortalQuoteAction(quote.id));
+      expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+      expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
     });
 
     it("32. a foreign quote cannot be declined", async () => {

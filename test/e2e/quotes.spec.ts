@@ -161,20 +161,35 @@ test.describe("Quotes list", () => {
     }
   });
 
-  test("F1.2C — a SENT quote whose validUntil is TODAY shows Sent, not Expired, on the real rendered list (the previously-shipped bare instant comparison showed Expired for all but the first instant of the day)", async ({
+  // F1.2C pre-push hardening §3 — the exact organization-local-calendar-
+  // day boundary is proven deterministically, with a fixed, injected
+  // clock, at the integration layer (test/integration/quotes/
+  // query.test.ts/send.test.ts/reopen.test.ts/portal-decision.test.ts).
+  // This E2E test cannot safely do the same: the real Next.js server
+  // runs in a separate process from this test (Playwright's own
+  // `page.clock` only overrides the BROWSER's clock, never the server's
+  // — see test/e2e/theme-resolver.spec.ts's own header comment for where
+  // that tool is correctly used instead), and there is no
+  // Production-accessible time-override mechanism to introduce. A
+  // literal "validUntil = today" fixture would instead carry a real,
+  // if narrow, risk of the test itself racing real UTC midnight. A few
+  // days out is a safe, reliable fixture that still proves the real
+  // rendered page correctly wires an active SENT quote's status through
+  // end to end, without re-attempting the exact-boundary proof here.
+  test("F1.2C — a SENT quote still within its own validity window shows Sent, not Expired, on the real rendered list", async ({
     context,
     baseURL,
     page,
   }) => {
     await injectTestSession(context, { id: fixtures.owner.id, email: fixtures.owner.email }, baseURL!);
     const suffix = `${fixtures.runId}-${Date.now()}`;
-    const today = new Date().toISOString().slice(0, 10);
+    const nearTermValidUntil = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const boundary = await dbQuery<{ id: string; number: string }>("quote", "create", {
       data: {
         number: `E2E-Q-BOUNDARY-${suffix}`,
         status: "SENT",
         sentAt: new Date().toISOString(),
-        validUntil: `${today}T00:00:00.000Z`,
+        validUntil: `${nearTermValidUntil}T00:00:00.000Z`,
         subtotal: "10.00",
         discountAmount: "0.00",
         taxAmount: "0.00",
@@ -371,6 +386,33 @@ test.describe("Edit / read-only branching and lifecycle", () => {
       await expect(page.getByText("Expired", { exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "Save changes" })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Reopen quote" })).toBeVisible();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  // F1.2C pre-push hardening §5 — QuoteLifecycleControls (the one
+  // "use client" surface whose Reopen button visibility depends on
+  // expiration) now takes `expired` as a plain, server-resolved boolean
+  // prop rather than recomputing isQuoteExpired() itself from a fresh
+  // client-side `new Date()` — removing the SSR/hydration-mismatch risk
+  // at its root rather than merely tolerating it. This test exercises
+  // the one state where that prop's value actually changes what renders
+  // (an expired SENT quote's Reopen button) and asserts zero hydration
+  // warnings, the same console-event convention
+  // test/e2e/dashboard-redesign.spec.ts's own identical hydration check
+  // already establishes.
+  test("F1.2C — the expired-SENT edit page (Reopen button visible) hydrates with no hydration console errors", async ({ page }) => {
+    const quote = await seedQuote({ status: "SENT", sentAt: new Date().toISOString(), validUntil: "2020-01-01T00:00:00.000Z" });
+    const consoleErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await expect(page.getByRole("button", { name: "Reopen quote" })).toBeVisible();
+      const hydrationErrors = consoleErrors.filter((text) => /hydrat/i.test(text));
+      expect(hydrationErrors).toEqual([]);
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
     }

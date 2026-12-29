@@ -40,7 +40,7 @@ import { ColumnVisibilityProvider } from "@/components/list/column-visibility-co
 import { ColumnVisibilityControl } from "@/components/list/column-visibility-control";
 import { QuoteDesktopTable, type QuoteTableRow } from "@/components/quotes/quote-desktop-table";
 import { organizationCalendarDate } from "@/lib/quotes/status";
-import { getOrganizationTimezone } from "@/lib/calendar-events/queries";
+import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
 
 export const metadata: Metadata = {
   title: "Quotes — Aqenra",
@@ -80,7 +80,7 @@ export default async function QuotesPage({
   // F1.2C — resolved once per page load (never per row): every Quote on
   // this page belongs to this same organization, so they all share one
   // EXPIRED boundary and one displayed status derivation.
-  const organizationTimezone = await getOrganizationTimezone(organizationId);
+  const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
   const organizationToday = organizationCalendarDate(new Date(), organizationTimezone);
 
   const where = buildQuoteWhere(organizationId, listParams, organizationToday);

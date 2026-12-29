@@ -4,7 +4,7 @@ import { resolveReportsCurrency, type ReportsCurrencySelection } from "@/lib/rep
 import { getOutstandingNow, getPaidInvoiceRows, summarizePaidRevenue } from "@/lib/reports/queries/financial";
 import { getReportsPeriodRange } from "@/lib/reports/period";
 import { organizationCalendarDate } from "@/lib/quotes/status";
-import { getOrganizationTimezone } from "@/lib/calendar-events/queries";
+import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
 
 /**
  * Finance Overview V1 (read-only audit §N/§P, Sub-block A). The one query
@@ -122,7 +122,7 @@ export async function getFinanceOverview(
   // boundaries above are deliberately left untouched (raw `now`, this
   // organization's real timestamps) — only the Quote predicate uses the
   // organization-local calendar day.
-  const organizationTimezone = await getOrganizationTimezone(organizationId);
+  const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
   const organizationToday = organizationCalendarDate(now, organizationTimezone);
 
   const [outstanding, overdue, paidRows, draftInvoiceCount, quotesAwaitingApprovalCount] = await Promise.all([

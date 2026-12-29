@@ -89,13 +89,17 @@ export function buildQuoteWhere(
    * (src/lib/quotes/status.ts's own organizationCalendarDate()),
    * UTC-midnight-represented exactly like `validUntil` itself, so the
    * EXPIRED filter below matches isQuoteExpired()'s identical
-   * organization-local, whole-day-inclusive boundary. Optional and
-   * defaults to `new Date()` (this process's own ambient instant, the
-   * prior behavior) only so existing callers that don't yet resolve an
-   * organization timezone are unaffected; every real page should resolve
-   * and pass this explicitly.
+   * organization-local, whole-day-inclusive boundary.
+   *
+   * Required, with no default (F1.2C pre-push review §3/§2): an optional
+   * parameter defaulting to `new Date()` would let a future caller
+   * silently omit it and reproduce the exact pre-fix defect (a raw
+   * instant comparison) with no compile error, no runtime error, and no
+   * test failure forcing anyone to notice. Making it mandatory forces
+   * every caller — today's one real page, and any future one — to make
+   * an explicit, visible choice instead.
    */
-  organizationToday: Date = new Date(),
+  organizationToday: Date,
 ): Prisma.QuoteWhereInput {
   const statusFilter: Prisma.QuoteWhereInput =
     status === "EXPIRED"

@@ -6,6 +6,7 @@ import { getCompanyProfile } from "@/lib/organization-setup/company-profile";
 import { resolveInvoiceLogo } from "@/lib/invoices/pdf/logo";
 import { validatePdfBuffer } from "@/lib/invoices/pdf/buffer-validation";
 import { deriveQuoteStatusDisplay } from "@/lib/quotes/status-display";
+import { logIfOrganizationTimezoneUnusable } from "@/lib/quotes/organization-timezone";
 import { buildQuotePdfViewModel, type QuotePdfIssuerPresentation, type QuotePdfRecipientPresentation } from "@/lib/quotes/pdf/view-model";
 import { renderQuotePdfBuffer } from "@/lib/quotes/pdf/document";
 import { buildQuotePdfDownloadFilename } from "@/lib/quotes/pdf/filename";
@@ -128,7 +129,10 @@ export async function GET(
 
   // F1.2C — `profile` (the issuing organization's own) is already fetched
   // above for the issuer snapshot; reusing its `timezone` here costs no
-  // extra query.
+  // extra query. logIfOrganizationTimezoneUnusable is the same bounded,
+  // non-identifying diagnostic resolveQuoteOrganizationTimezone() applies
+  // everywhere else this value is resolved from storage.
+  logIfOrganizationTimezoneUnusable(profile.timezone);
   const statusLabel = deriveQuoteStatusDisplay({
     status: quote.status,
     validUntil: quote.validUntil,

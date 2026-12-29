@@ -37,6 +37,7 @@ export function QuoteSentPanel({
   quoteId,
   archivedAt,
   organizationTimezone,
+  expired,
 }: {
   readOnly: {
     number: string;
@@ -68,8 +69,10 @@ export function QuoteSentPanel({
   companyDisplayName?: string;
   quoteId: string;
   archivedAt: Date | null;
-  /** The owning organization's own persisted timezone — see QuoteLifecycleControls' own identical prop doc (F1.2C). */
+  /** The owning organization's own persisted timezone — used only for QuoteReadOnlyView's own (server-rendered) status badge. */
   organizationTimezone: string | null;
+  /** Always `false` at the one call site that renders this panel (the edit page's own isSentLive branch, which only reaches here when the Quote is not yet expired) — passed down explicitly rather than recomputed here, per QuoteLifecycleControls' own identical prop doc (F1.2C §5). */
+  expired: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const editDialogRef = useRef<ConfirmDialogHandle>(null);
@@ -105,8 +108,7 @@ export function QuoteSentPanel({
         <QuoteLifecycleControls
           quoteId={quoteId}
           status="SENT"
-          validUntil={readOnly.validUntil}
-          organizationTimezone={organizationTimezone}
+          expired={expired}
           convertedInvoiceId={readOnly.convertedInvoiceId}
           archivedAt={archivedAt}
           clientId={null}

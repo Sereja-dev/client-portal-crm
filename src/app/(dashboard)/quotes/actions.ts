@@ -26,8 +26,8 @@ import { resolveQuoteTarget } from "@/lib/quotes/target";
 import { mapQuoteWriteError } from "@/lib/quotes/write-conflict-mapper";
 import { mapInvoiceWriteError } from "@/lib/invoices/write-conflict-mapper";
 import { resolveInvoiceTarget } from "@/lib/invoices/target";
-import { isQuoteConverted, isQuoteExpired, organizationCalendarDate } from "@/lib/quotes/status";
-import { getOrganizationTimezone } from "@/lib/calendar-events/queries";
+import { isQuoteConverted, isQuoteExpired, organizationCalendarDate, isValidUntilPast } from "@/lib/quotes/status";
+import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
 
 /**
  * Quotes / Estimates Phase 2. No Quote UI exists yet (a later phase) —
@@ -428,7 +428,7 @@ export async function sendQuoteAction(quoteId: string): Promise<SendQuoteResult>
   // this is the same rule, re-derived here only because "DRAFT with an
   // already-past validUntil" is a send-time guard, not an expiry
   // question isQuoteExpired itself ever answers for a DRAFT).
-  const organizationTimezone = await getOrganizationTimezone(organizationId);
+  const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
   const organizationToday = organizationCalendarDate(new Date(), organizationTimezone);
 
   const outcome = await prisma.$transaction(async (tx) => {
@@ -451,7 +451,7 @@ export async function sendQuoteAction(quoteId: string): Promise<SendQuoteResult>
     if (existing.status !== "DRAFT") {
       return "invalid_transition" as const;
     }
-    if (existing.validUntil !== null && existing.validUntil.getTime() < organizationToday.getTime()) {
+    if (isValidUntilPast(existing.validUntil, organizationToday)) {
       return "invalid_transition" as const;
     }
 
@@ -527,7 +527,7 @@ export async function reopenQuoteAction(quoteId: string): Promise<ReopenQuoteRes
   }
 
   // F1.2C — see sendQuoteAction's own identical comment.
-  const organizationTimezone = await getOrganizationTimezone(organizationId);
+  const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
 
   const outcome = await prisma.$transaction(async (tx) => {
     const existing = await tx.quote.findFirst({ where: { id: quoteId, organizationId } });

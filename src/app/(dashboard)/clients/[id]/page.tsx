@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
-import { getOrganizationTimezone } from "@/lib/calendar-events/queries";
+import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
 import { prisma } from "@/lib/prisma";
 import { parseEnumParam, type RawSearchParams } from "@/lib/list-params";
 import { isUuid } from "@/lib/validation/time-entry";
@@ -196,7 +196,7 @@ export default async function ClientProfilePage({
           <ClientQuotesTab
             clientId={client.id}
             quotes={await fetchClientQuotes(organizationId, client.id)}
-            organizationTimezone={await getOrganizationTimezone(organizationId)}
+            organizationTimezone={await resolveQuoteOrganizationTimezone(organizationId)}
           />
         )}
 
