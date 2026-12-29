@@ -194,8 +194,10 @@ export type ClientQuoteRow = {
   convertedInvoiceId: string | null;
   total: import("@/generated/prisma/client").Prisma.Decimal;
   currency: string;
+  createdAt: Date;
   issueDate: Date;
   validUntil: Date | null;
+  archivedAt: Date | null;
 };
 
 /**
@@ -205,6 +207,10 @@ export type ClientQuoteRow = {
  * existing canonical `deriveQuoteStatusDisplay`/`QuoteStatusBadge` (the
  * same CONVERTED/EXPIRED derivation the Quotes list and read-only view
  * already use) rather than re-deriving a second, divergent status label.
+ * Archived Quotes are included, never silently hidden — matching
+ * `fetchClientContracts`'s own identical convention (archivedAt is
+ * orthogonal to status; an archived Quote still renders, truthfully
+ * labeled "Archived" by the caller, exactly like /quotes already does).
  */
 export async function fetchClientQuotes(organizationId: string, clientId: string): Promise<ClientQuoteRow[]> {
   return prisma.quote.findMany({
@@ -219,8 +225,10 @@ export async function fetchClientQuotes(organizationId: string, clientId: string
       convertedInvoiceId: true,
       total: true,
       currency: true,
+      createdAt: true,
       issueDate: true,
       validUntil: true,
+      archivedAt: true,
     },
   });
 }

@@ -225,11 +225,11 @@ describe("Client Profile Hub — relationship tab query isolation", () => {
     expect(byNumber.get(`${PREFIX}-inv-2`)?.currency).toBe("EUR");
   });
 
-  it("Quotes: Client A only receives Client A's own quotes, cross-client rows excluded, each row keeps its own currency", async () => {
+  it("Quotes: Client A only receives Client A's own quotes, cross-client rows excluded, each row keeps its own currency, archived quotes included with createdAt/archivedAt intact", async () => {
     const client = await createClient(fixtures.orgA.id);
     const otherClient = await createClient(fixtures.orgA.id);
 
-    async function createQuote(number: string, clientId: string, currency: string) {
+    async function createQuote(number: string, clientId: string, currency: string, archivedAt: Date | null = null) {
       return prisma.quote.create({
         data: {
           number,
@@ -242,19 +242,24 @@ describe("Client Profile Hub — relationship tab query isolation", () => {
           organizationId: fixtures.orgA.id,
           createdByUserId: fixtures.owner.id,
           clientId,
+          archivedAt,
         },
       });
     }
 
     await createQuote(`${PREFIX}-q-1`, client.id, "USD");
     await createQuote(`${PREFIX}-q-2`, client.id, "GBP");
+    await createQuote(`${PREFIX}-q-archived`, client.id, "USD", new Date());
     await createQuote(`${PREFIX}-q-other`, otherClient.id, "USD");
 
     const rows = await fetchClientQuotes(fixtures.orgA.id, client.id);
-    expect(rows.map((r) => r.number).sort()).toEqual([`${PREFIX}-q-1`, `${PREFIX}-q-2`]);
+    expect(rows.map((r) => r.number).sort()).toEqual([`${PREFIX}-q-1`, `${PREFIX}-q-2`, `${PREFIX}-q-archived`].sort());
     const byNumber = new Map(rows.map((r) => [r.number, r]));
     expect(byNumber.get(`${PREFIX}-q-1`)?.currency).toBe("USD");
     expect(byNumber.get(`${PREFIX}-q-2`)?.currency).toBe("GBP");
+    expect(byNumber.get(`${PREFIX}-q-1`)?.archivedAt).toBeNull();
+    expect(byNumber.get(`${PREFIX}-q-archived`)?.archivedAt).not.toBeNull();
+    expect(byNumber.get(`${PREFIX}-q-1`)?.createdAt).toBeInstanceOf(Date);
   });
 
   it("Contracts: Client A only receives Client A's own contracts, cross-client rows excluded, archived contracts included with archivedAt intact", async () => {
