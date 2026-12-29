@@ -171,6 +171,22 @@ describe("sendQuoteAction", () => {
     expect(result.ok).toBe(true);
   });
 
+  it("F1.2C — a Quote whose validUntil is TODAY still sends successfully, any time of day (the previously-shipped bare instant comparison rejected this for all but the first instant of the day)", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const today = new Date().toISOString().slice(0, 10);
+    const created = await createQuoteAction(
+      baseInput({ clientId: fixtures.clientA.id, issueDate: today, validUntil: today }),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const result = await sendQuoteAction(created.quoteId);
+    expect(result.ok).toBe(true);
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.status).toBe("SENT");
+  });
+
   it("30. a non-DRAFT Quote cannot be sent", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));

@@ -187,6 +187,41 @@ test.describe("Finance Overview", () => {
     await expect(quotesCard).not.toContainText("$");
   });
 
+  test("F1.2C — a SENT quote whose validUntil is TODAY still counts as awaiting approval on the real rendered page (the previously-shipped bare instant comparison excluded it for all but the first instant of the day)", async ({
+    context,
+    baseURL,
+    page,
+  }) => {
+    await actAs(context, baseURL!, fixtures.owner, fixtures.orgA.id);
+
+    await page.goto("/finance");
+    const quotesCard = page.getByText("Quotes awaiting approval").locator("..");
+    const before = await quotesCard.textContent();
+
+    const today = new Date().toISOString().slice(0, 10);
+    const boundaryQuote = await dbQuery<{ id: string }>("quote", "create", {
+      data: {
+        number: `FO-Q-BOUNDARY-${Date.now()}`,
+        organizationId: fixtures.orgA.id,
+        clientId: fixtures.clientA.id,
+        subtotal: "500.00",
+        total: "500.00",
+        createdByUserId: fixtures.owner.id,
+        status: "SENT",
+        sentAt: new Date().toISOString(),
+        validUntil: `${today}T00:00:00.000Z`,
+      },
+    });
+    extraQuoteIds = [boundaryQuote.id];
+
+    await page.goto("/finance");
+    await expect(quotesCard).toBeVisible();
+    const after = await quotesCard.textContent();
+
+    const countOf = (text: string | null) => Number(text?.match(/\d+/)?.[0] ?? NaN);
+    expect(countOf(after)).toBe(countOf(before) + 1);
+  });
+
   test("390x900: Finance header, tabs, currency selector, and KPI cards fit with no destructive page-level horizontal overflow", async ({
     context,
     baseURL,

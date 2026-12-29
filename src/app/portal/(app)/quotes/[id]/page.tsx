@@ -6,6 +6,7 @@ import { formatCurrency } from "@/lib/format";
 import { formatDateOnlyForDisplay } from "@/lib/invoices/date-only";
 import { buildInvoiceTotalsViewModel } from "@/lib/invoices/totals-view-model";
 import { isQuoteConverted, isQuoteExpired } from "@/lib/quotes/status";
+import { getOrganizationTimezone } from "@/lib/calendar-events/queries";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ACTION_LINK_CLASSES } from "@/components/ui/action-link-classes";
 import { CARD_SURFACE_CLASSES } from "@/components/ui/surface";
@@ -41,9 +42,13 @@ export default async function PortalQuoteDetailPage({ params }: { params: Promis
     notFound();
   }
 
-  const { key: statusKey, label: statusLabel } = deriveQuoteStatusDisplay(quote);
+  // F1.2C — this Quote's own owning organization's timezone, never this
+  // Portal viewer's browser zone.
+  const organizationTimezone = await getOrganizationTimezone(organizationId);
+
+  const { key: statusKey, label: statusLabel } = deriveQuoteStatusDisplay({ ...quote, organizationTimezone });
   const converted = isQuoteConverted({ convertedInvoiceId: quote.convertedInvoiceId });
-  const expired = isQuoteExpired({ status: quote.status, validUntil: quote.validUntil });
+  const expired = isQuoteExpired({ status: quote.status, validUntil: quote.validUntil, organizationTimezone });
   // §H — Expired never allows Approve/Decline; §F/§G — only a still-live
   // SENT Quote does. converted is structurally impossible alongside
   // status === "SENT" (conversion only ever starts from APPROVED), kept

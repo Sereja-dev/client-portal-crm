@@ -26,6 +26,7 @@ export function QuoteReadOnlyView({
   number,
   status,
   validUntil,
+  organizationTimezone,
   convertedInvoiceId,
   target,
   title,
@@ -48,6 +49,8 @@ export function QuoteReadOnlyView({
   number: string;
   status: QuoteStatusInput["status"];
   validUntil: Date | null;
+  /** The owning organization's own persisted timezone — see QuoteLifecycleControls' own identical prop doc (F1.2C). */
+  organizationTimezone: string | null;
   convertedInvoiceId: string | null;
   target: QuoteTargetDisplayInput;
   title: string | null;
@@ -106,7 +109,7 @@ export function QuoteReadOnlyView({
             </p>
           )}
         </div>
-        <QuoteStatusBadge quote={{ status, validUntil, convertedInvoiceId }} />
+        <QuoteStatusBadge quote={{ status, validUntil, convertedInvoiceId, organizationTimezone }} />
       </div>
 
       {convertedInvoice && (

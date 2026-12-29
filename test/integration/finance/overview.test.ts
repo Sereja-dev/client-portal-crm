@@ -216,6 +216,60 @@ describe("Finance Overview — getFinanceOverview", () => {
     expect(overview.quotesAwaitingApprovalCount).toBe(3); // sentNoExpiry, sentFutureValid, sentAtNonExpiredBoundary
   });
 
+  // F1.2C — two organizations in different timezones, the same validUntil,
+  // and the SAME shared reference instant must disagree on expiration
+  // exactly when their own local calendar dates differ at that instant.
+  // Reference instant 2026-01-15T18:00:00.000Z: Asia/Bangkok (UTC+7) is
+  // already 2026-01-16T01:00 local (the next day) — expired. America/
+  // Los_Angeles (UTC-8 in January) is still 2026-01-15T10:00 local (the
+  // same day) — not yet expired. Neither organization has a persisted
+  // OrganizationProfile by default (this suite's own shared fixture never
+  // creates one), so both are created here and deleted in `finally` —
+  // never left behind for any other test in this file to silently inherit.
+  it("H. Quotes awaiting approval respects each organization's OWN timezone, not a shared ambient one", async () => {
+    const reference = new Date("2026-01-15T18:00:00.000Z");
+    const sharedValidUntil = new Date("2026-01-15T00:00:00.000Z");
+
+    await prisma.organizationProfile.create({
+      data: {
+        organizationId: fixtures.orgA.id,
+        legalName: "FinanceOverview Org A",
+        country: "TH",
+        currency: "USD",
+        timezone: "Asia/Bangkok",
+      },
+    });
+    await prisma.organizationProfile.create({
+      data: {
+        organizationId: fixtures.orgB.id,
+        legalName: "FinanceOverview Org B",
+        country: "US",
+        currency: "USD",
+        timezone: "America/Los_Angeles",
+      },
+    });
+
+    try {
+      const bangkokQuote = await createQuote(fixtures.orgA.id, fixtures.clientA.id, fixtures.owner.id, {
+        status: "SENT",
+        validUntil: sharedValidUntil,
+      });
+      const laQuote = await createQuote(fixtures.orgB.id, fixtures.clientB.id, fixtures.orgBOwner.id, {
+        status: "SENT",
+        validUntil: sharedValidUntil,
+      });
+      quoteIds = [bangkokQuote.id, laQuote.id];
+
+      const bangkokOverview = await getFinanceOverview(fixtures.orgA.id, undefined, reference);
+      const laOverview = await getFinanceOverview(fixtures.orgB.id, undefined, reference);
+
+      expect(bangkokOverview.quotesAwaitingApprovalCount).toBe(0);
+      expect(laOverview.quotesAwaitingApprovalCount).toBe(1);
+    } finally {
+      await prisma.organizationProfile.deleteMany({ where: { organizationId: { in: [fixtures.orgA.id, fixtures.orgB.id] } } });
+    }
+  });
+
   // §21 — currency resolution regression at the Finance integration boundary
   // (the resolver itself, resolveReportsCurrency, already has its own full
   // test suite — this only proves getFinanceOverview wires it correctly).

@@ -6,6 +6,10 @@ export type QuoteStatusDisplayInput = {
   status: QuoteStatusValue;
   validUntil: Date | null;
   convertedInvoiceId: string | null;
+  /** Forwarded to isQuoteExpired() unchanged — see that function's own doc comment (F1.2C). */
+  organizationTimezone?: string | null;
+  /** Forwarded to isQuoteExpired() unchanged — injected for determinism/testability only. */
+  now?: Date;
 };
 
 const DERIVED_LABELS: Record<"CONVERTED" | "EXPIRED", string> = {
@@ -62,7 +66,7 @@ export function deriveQuoteStatusDisplay(quote: QuoteStatusDisplayInput): { key:
   if (isQuoteConverted({ convertedInvoiceId: quote.convertedInvoiceId })) {
     return { key: "CONVERTED", label: DERIVED_LABELS.CONVERTED };
   }
-  if (isQuoteExpired({ status: quote.status, validUntil: quote.validUntil })) {
+  if (isQuoteExpired({ status: quote.status, validUntil: quote.validUntil, organizationTimezone: quote.organizationTimezone, now: quote.now })) {
     return { key: "EXPIRED", label: DERIVED_LABELS.EXPIRED };
   }
   return { key: quote.status, label: formatStatusLabel(quote.status) };

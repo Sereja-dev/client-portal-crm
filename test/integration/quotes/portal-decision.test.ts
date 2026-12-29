@@ -110,6 +110,16 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
     });
 
+    it("F1.2C — a SENT quote whose validUntil is TODAY can still be approved through the Portal, any time of day (the previously-shipped bare instant comparison rejected this for all but the first instant of the day)", async () => {
+      const today = new Date().toISOString().slice(0, 10);
+      const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date(`${today}T00:00:00.000Z`) });
+      actAsPortal();
+
+      const result = await approvePortalQuoteAction(quote.id);
+      expect(result).toEqual({ ok: true });
+      expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("APPROVED");
+    });
+
     it("21. a DRAFT quote cannot be approved (invalid_transition — the action's own ownership scope already matched this Portal Client's own Quote; only its stored status disqualifies it, unlike a foreign Quote's ownership mismatch below, which is not_found)", async () => {
       const quote = await createQuote({ status: "DRAFT" });
       actAsPortal();
@@ -234,6 +244,15 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       actAsPortal();
       const result = await declinePortalQuoteAction(quote.id);
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+    });
+
+    it("F1.2C — a SENT quote whose validUntil is TODAY can still be declined through the Portal, any time of day", async () => {
+      const today = new Date().toISOString().slice(0, 10);
+      const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date(`${today}T00:00:00.000Z`) });
+      actAsPortal();
+      const result = await declinePortalQuoteAction(quote.id);
+      expect(result).toEqual({ ok: true });
+      expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("DECLINED");
     });
 
     it("32. a foreign quote cannot be declined", async () => {

@@ -6,6 +6,7 @@ import { formatDateOnlyForDisplay } from "@/lib/invoices/date-only";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { deriveQuoteStatusDisplay } from "@/lib/quotes/status-display";
+import { getOrganizationTimezone } from "@/lib/calendar-events/queries";
 import {
   Table,
   TableHead,
@@ -26,7 +27,10 @@ import {
  */
 export default async function PortalQuotesPage() {
   const { clientId, organizationId } = await getCurrentPortalUser();
-  const quotes = await getPortalQuotes(clientId, organizationId);
+  const [quotes, organizationTimezone] = await Promise.all([
+    getPortalQuotes(clientId, organizationId),
+    getOrganizationTimezone(organizationId),
+  ]);
 
   return (
     <div>
@@ -51,7 +55,7 @@ export default async function PortalQuotesPage() {
           </TableHead>
           <TableBody>
             {quotes.map((quote) => {
-              const { key, label } = deriveQuoteStatusDisplay(quote);
+              const { key, label } = deriveQuoteStatusDisplay({ ...quote, organizationTimezone });
               return (
                 <TableRow key={quote.id}>
                   <TableCell emphasis>

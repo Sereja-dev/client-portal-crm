@@ -41,6 +41,7 @@ export function QuoteLifecycleControls({
   quoteId,
   status,
   validUntil,
+  organizationTimezone,
   convertedInvoiceId,
   archivedAt,
   clientId,
@@ -49,6 +50,8 @@ export function QuoteLifecycleControls({
   quoteId: string;
   status: QuoteStatusValue;
   validUntil: Date | null;
+  /** The owning organization's own persisted timezone, resolved server-side by the page and passed down as a plain string — never computed from this browser's own ambient zone (F1.2C; see isQuoteExpired's own doc comment). */
+  organizationTimezone: string | null;
   convertedInvoiceId: string | null;
   archivedAt: Date | null;
   /** Only present when status === APPROVED and not yet converted — the page never passes this otherwise. */
@@ -63,7 +66,7 @@ export function QuoteLifecycleControls({
   const convertDialogRef = useRef<ConvertToInvoiceDialogHandle>(null);
 
   const converted = isQuoteConverted({ convertedInvoiceId });
-  const expired = isQuoteExpired({ status, validUntil });
+  const expired = isQuoteExpired({ status, validUntil, organizationTimezone });
   const isArchived = archivedAt !== null;
 
   const canReopen = !converted && (status === "DECLINED" || (status === "SENT" && expired));

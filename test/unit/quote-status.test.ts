@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { QuoteStatus } from "@/generated/prisma/enums";
-import { isQuoteExpired, isQuoteConverted, isQuoteEditable, isQuoteApprovable } from "@/lib/quotes/status";
+import {
+  isQuoteExpired,
+  isQuoteConverted,
+  isQuoteEditable,
+  isQuoteApprovable,
+  organizationCalendarDate,
+} from "@/lib/quotes/status";
 
 /**
  * Quotes / Estimates Phase 1 — the derived-status helpers
@@ -49,6 +55,212 @@ describe("isQuoteExpired", () => {
     expect(isQuoteExpired({ status: "SENT", validUntil: farFuture })).toBe(false);
     const farPast = new Date(Date.now() - 1000 * 60 * 60 * 24 * 365);
     expect(isQuoteExpired({ status: "SENT", validUntil: farPast })).toBe(true);
+  });
+});
+
+/**
+ * F1.2C — the corrected organization-local-calendar-day boundary.
+ * Every expected value below is an independently-reasoned fact about
+ * IANA tzdata (cross-checked against this exact runtime's own ICU data
+ * via disposable, non-production `Intl.DateTimeFormat`/`node -e` probes
+ * before being hardcoded here — never computed by calling isQuoteExpired
+ * or organizationCalendarDate itself), not a value derived from the
+ * production code under test.
+ */
+describe("isQuoteExpired — organization-local calendar-day boundary (F1.2C)", () => {
+  const validUntil = new Date("2026-01-15T00:00:00.000Z");
+
+  it("the day before validUntil is never expired", () => {
+    expect(isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "UTC", now: new Date("2026-01-14T23:59:59.999Z") })).toBe(false);
+  });
+
+  it("the very beginning of validUntil's own day (UTC) is not expired", () => {
+    expect(isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "UTC", now: new Date("2026-01-15T00:00:00.000Z") })).toBe(false);
+  });
+
+  it("midday on validUntil's own day (UTC) is not expired", () => {
+    expect(isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "UTC", now: new Date("2026-01-15T12:00:00.000Z") })).toBe(false);
+  });
+
+  it("the final millisecond of validUntil's own day (UTC) is still not expired", () => {
+    expect(isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "UTC", now: new Date("2026-01-15T23:59:59.999Z") })).toBe(false);
+  });
+
+  it("the exact beginning of the next day (UTC) is expired", () => {
+    expect(isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "UTC", now: new Date("2026-01-16T00:00:00.000Z") })).toBe(true);
+  });
+
+  it("the day after validUntil (UTC) is expired", () => {
+    expect(isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "UTC", now: new Date("2026-01-17T00:00:00.000Z") })).toBe(true);
+  });
+
+  // Asia/Bangkok (UTC+7, no DST) — the task's own explicit example.
+  it("Asia/Bangkok: still valid at 16:59:59.999 UTC, expired at 17:00:00.000 UTC", () => {
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "Asia/Bangkok", now: new Date("2026-01-15T16:59:59.999Z") }),
+    ).toBe(false);
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "Asia/Bangkok", now: new Date("2026-01-15T17:00:00.000Z") }),
+    ).toBe(true);
+  });
+
+  // America/Los_Angeles (UTC-8 in January, standard time) — the task's own explicit example.
+  it("America/Los_Angeles: still valid at 07:59:59.999 UTC the next day, expired at 08:00:00.000 UTC", () => {
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "America/Los_Angeles", now: new Date("2026-01-16T07:59:59.999Z") }),
+    ).toBe(false);
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "America/Los_Angeles", now: new Date("2026-01-16T08:00:00.000Z") }),
+    ).toBe(true);
+  });
+
+  // Asia/Tokyo (UTC+9, no DST) — independently verified: Tokyo's own
+  // "2026-06-15" local day runs from 2026-06-14T15:00:00.000Z through
+  // 2026-06-15T14:59:59.999Z.
+  it("Asia/Tokyo: still valid at 14:59:59.999 UTC, expired at 15:00:00.000 UTC", () => {
+    const tokyoValidUntil = new Date("2026-06-15T00:00:00.000Z");
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil: tokyoValidUntil, organizationTimezone: "Asia/Tokyo", now: new Date("2026-06-15T14:59:59.999Z") }),
+    ).toBe(false);
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil: tokyoValidUntil, organizationTimezone: "Asia/Tokyo", now: new Date("2026-06-15T15:00:00.000Z") }),
+    ).toBe(true);
+  });
+
+  // Europe/London (BST, UTC+1, in June) — independently verified:
+  // London's own "2026-06-15" local day runs from 2026-06-14T23:00:00.000Z
+  // through 2026-06-15T22:59:59.999Z.
+  it("Europe/London (BST): still valid at 22:59:59.999 UTC, expired at 23:00:00.000 UTC", () => {
+    const londonValidUntil = new Date("2026-06-15T00:00:00.000Z");
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil: londonValidUntil, organizationTimezone: "Europe/London", now: new Date("2026-06-15T22:59:59.999Z") }),
+    ).toBe(false);
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil: londonValidUntil, organizationTimezone: "Europe/London", now: new Date("2026-06-15T23:00:00.000Z") }),
+    ).toBe(true);
+  });
+
+  it("month transition (UTC): Jan 31 is valid through its own day, expired the moment Feb 1 begins", () => {
+    const endOfJanuary = new Date("2026-01-31T00:00:00.000Z");
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil: endOfJanuary, organizationTimezone: "UTC", now: new Date("2026-01-31T23:59:59.999Z") }),
+    ).toBe(false);
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil: endOfJanuary, organizationTimezone: "UTC", now: new Date("2026-02-01T00:00:00.000Z") }),
+    ).toBe(true);
+  });
+
+  it("year transition (UTC): Dec 31 2026 is valid through its own day, expired the moment 2027 begins", () => {
+    const endOfYear = new Date("2026-12-31T00:00:00.000Z");
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil: endOfYear, organizationTimezone: "UTC", now: new Date("2026-12-31T23:59:59.999Z") }),
+    ).toBe(false);
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil: endOfYear, organizationTimezone: "UTC", now: new Date("2027-01-01T00:00:00.000Z") }),
+    ).toBe(true);
+  });
+
+  it("leap day (UTC): Feb 29 2024 is valid through its own day, expired the moment Mar 1 begins", () => {
+    const leapDay = new Date("2024-02-29T00:00:00.000Z");
+    expect(isQuoteExpired({ status: "SENT", validUntil: leapDay, organizationTimezone: "UTC", now: new Date("2024-02-29T23:59:59.999Z") })).toBe(
+      false,
+    );
+    expect(isQuoteExpired({ status: "SENT", validUntil: leapDay, organizationTimezone: "UTC", now: new Date("2024-03-01T00:00:00.000Z") })).toBe(
+      true,
+    );
+  });
+
+  // DST spring-forward — independently verified: America/Los_Angeles
+  // springs forward (2am PST -> 3am PDT) on 2026-03-08, making that
+  // calendar day only 23 hours long (2026-03-08T08:00:00.000Z through
+  // 2026-03-09T06:59:59.999Z). A fixed-24-hour-duration implementation
+  // would miscompute this boundary by an hour; this proves the real
+  // implementation does not.
+  it("DST spring-forward (America/Los_Angeles): the short 23-hour day is still a complete, valid calendar day", () => {
+    const springForwardDay = new Date("2026-03-08T00:00:00.000Z");
+    expect(
+      isQuoteExpired({
+        status: "SENT",
+        validUntil: springForwardDay,
+        organizationTimezone: "America/Los_Angeles",
+        now: new Date("2026-03-09T06:59:59.999Z"),
+      }),
+    ).toBe(false);
+    expect(
+      isQuoteExpired({
+        status: "SENT",
+        validUntil: springForwardDay,
+        organizationTimezone: "America/Los_Angeles",
+        now: new Date("2026-03-09T07:00:00.000Z"),
+      }),
+    ).toBe(true);
+  });
+
+  // DST fall-back — independently verified: America/Los_Angeles falls
+  // back (2am PDT -> 1am PST) on 2026-11-01, making that calendar day 25
+  // hours long (2026-11-01T07:00:00.000Z through 2026-11-02T07:59:59.999Z).
+  it("DST fall-back (America/Los_Angeles): the long 25-hour day is still a single calendar day, not two", () => {
+    const fallBackDay = new Date("2026-11-01T00:00:00.000Z");
+    expect(
+      isQuoteExpired({
+        status: "SENT",
+        validUntil: fallBackDay,
+        organizationTimezone: "America/Los_Angeles",
+        now: new Date("2026-11-02T07:59:59.999Z"),
+      }),
+    ).toBe(false);
+    expect(
+      isQuoteExpired({
+        status: "SENT",
+        validUntil: fallBackDay,
+        organizationTimezone: "America/Los_Angeles",
+        now: new Date("2026-11-02T08:00:00.000Z"),
+      }),
+    ).toBe(true);
+  });
+
+  it("a missing organizationTimezone falls back to UTC", () => {
+    expect(isQuoteExpired({ status: "SENT", validUntil, now: new Date("2026-01-15T23:59:59.999Z") })).toBe(false);
+    expect(isQuoteExpired({ status: "SENT", validUntil, now: new Date("2026-01-16T00:00:00.000Z") })).toBe(true);
+  });
+
+  it("a null organizationTimezone falls back to UTC", () => {
+    expect(isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: null, now: new Date("2026-01-15T23:59:59.999Z") })).toBe(false);
+    expect(isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: null, now: new Date("2026-01-16T00:00:00.000Z") })).toBe(true);
+  });
+
+  it("an empty-string organizationTimezone falls back to UTC", () => {
+    expect(isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "", now: new Date("2026-01-15T23:59:59.999Z") })).toBe(false);
+    expect(isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "", now: new Date("2026-01-16T00:00:00.000Z") })).toBe(true);
+  });
+
+  it("an invalid/unrecognized organizationTimezone falls back to UTC", () => {
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "Not/AZone", now: new Date("2026-01-15T23:59:59.999Z") }),
+    ).toBe(false);
+    expect(
+      isQuoteExpired({ status: "SENT", validUntil, organizationTimezone: "Not/AZone", now: new Date("2026-01-16T00:00:00.000Z") }),
+    ).toBe(true);
+  });
+});
+
+describe("organizationCalendarDate", () => {
+  it("returns the organization-local calendar date, UTC-midnight-represented", () => {
+    expect(organizationCalendarDate(new Date("2026-01-15T17:00:00.000Z"), "Asia/Bangkok")).toEqual(
+      new Date("2026-01-16T00:00:00.000Z"),
+    );
+    expect(organizationCalendarDate(new Date("2026-01-16T07:59:59.999Z"), "America/Los_Angeles")).toEqual(
+      new Date("2026-01-15T00:00:00.000Z"),
+    );
+  });
+
+  it("falls back to UTC for a missing, null, empty, or unrecognized timezone", () => {
+    const expected = new Date("2026-01-15T00:00:00.000Z");
+    const now = new Date("2026-01-15T12:00:00.000Z");
+    expect(organizationCalendarDate(now)).toEqual(expected);
+    expect(organizationCalendarDate(now, null)).toEqual(expected);
+    expect(organizationCalendarDate(now, "")).toEqual(expected);
+    expect(organizationCalendarDate(now, "Not/AZone")).toEqual(expected);
   });
 });
 
@@ -111,5 +323,25 @@ describe("isQuoteApprovable", () => {
     expect(isQuoteApprovable({ status: "DRAFT", validUntil: null, now })).toBe(false);
     expect(isQuoteApprovable({ status: "APPROVED", validUntil: null, now })).toBe(false);
     expect(isQuoteApprovable({ status: "DECLINED", validUntil: null, now })).toBe(false);
+  });
+
+  it("forwards organizationTimezone to isQuoteExpired (F1.2C) — a Quote still within its own validUntil day in Asia/Bangkok is approvable", () => {
+    const validUntil = new Date("2026-01-15T00:00:00.000Z");
+    expect(
+      isQuoteApprovable({
+        status: "SENT",
+        validUntil,
+        organizationTimezone: "Asia/Bangkok",
+        now: new Date("2026-01-15T16:59:59.999Z"),
+      }),
+    ).toBe(true);
+    expect(
+      isQuoteApprovable({
+        status: "SENT",
+        validUntil,
+        organizationTimezone: "Asia/Bangkok",
+        now: new Date("2026-01-15T17:00:00.000Z"),
+      }),
+    ).toBe(false);
   });
 });

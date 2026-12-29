@@ -36,6 +36,7 @@ export function QuoteSentPanel({
   companyDisplayName,
   quoteId,
   archivedAt,
+  organizationTimezone,
 }: {
   readOnly: {
     number: string;
@@ -67,6 +68,8 @@ export function QuoteSentPanel({
   companyDisplayName?: string;
   quoteId: string;
   archivedAt: Date | null;
+  /** The owning organization's own persisted timezone — see QuoteLifecycleControls' own identical prop doc (F1.2C). */
+  organizationTimezone: string | null;
 }) {
   const [editing, setEditing] = useState(false);
   const editDialogRef = useRef<ConfirmDialogHandle>(null);
@@ -94,7 +97,7 @@ export function QuoteSentPanel({
 
   return (
     <div className="space-y-6">
-      <QuoteReadOnlyView status="SENT" convertedInvoice={null} {...readOnly} />
+      <QuoteReadOnlyView status="SENT" convertedInvoice={null} organizationTimezone={organizationTimezone} {...readOnly} />
       <div className="border-border-default flex flex-wrap items-center gap-3 border-t pt-6">
         <Button type="button" variant="secondary" onClick={() => editDialogRef.current?.open()}>
           Edit quote
@@ -103,6 +106,7 @@ export function QuoteSentPanel({
           quoteId={quoteId}
           status="SENT"
           validUntil={readOnly.validUntil}
+          organizationTimezone={organizationTimezone}
           convertedInvoiceId={readOnly.convertedInvoiceId}
           archivedAt={archivedAt}
           clientId={null}

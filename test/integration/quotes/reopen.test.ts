@@ -97,6 +97,25 @@ describe("reopenQuoteAction", () => {
     expect(quote.recipientEmail).toBeNull();
   });
 
+  it("F1.2C — a SENT Quote whose validUntil is TODAY is not yet expired and cannot use reopen (the previously-shipped bare instant comparison treated it as already-expired for all but the first instant of the day)", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const today = new Date().toISOString().slice(0, 10);
+    const created = await createQuoteAction(
+      baseInput({ clientId: fixtures.clientA.id, issueDate: today, validUntil: today }),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
+
+    const result = await reopenQuoteAction(created.quoteId);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("invalid_transition");
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.status).toBe("SENT");
+  });
+
   it("35. an APPROVED Quote cannot reopen", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));

@@ -16,6 +16,7 @@ import { getCompanyProfile } from "@/lib/organization-setup/company-profile";
 import { getSupportedInvoiceCurrencies } from "@/lib/invoices/currencies";
 import { formatDateOnly } from "@/lib/invoices/date-only";
 import { isQuoteConverted, isQuoteExpired } from "@/lib/quotes/status";
+import { getOrganizationTimezone } from "@/lib/calendar-events/queries";
 import { updateQuoteAction } from "../../actions";
 
 export const metadata: Metadata = {
@@ -51,8 +52,13 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
     notFound();
   }
 
+  // F1.2C — this Quote's own owning organization's timezone; resolved
+  // once, unconditionally (every branch below needs `expired`, computed
+  // right after this).
+  const organizationTimezone = await getOrganizationTimezone(organizationId);
+
   const converted = isQuoteConverted({ convertedInvoiceId: quote.convertedInvoiceId });
-  const expired = isQuoteExpired({ status: quote.status, validUntil: quote.validUntil });
+  const expired = isQuoteExpired({ status: quote.status, validUntil: quote.validUntil, organizationTimezone });
 
   // §F/§G — three real branches, not two:
   //  - DRAFT: always directly editable, no gate.
@@ -167,6 +173,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
                 quoteId={quote.id}
                 status={quote.status}
                 validUntil={quote.validUntil}
+                organizationTimezone={organizationTimezone}
                 convertedInvoiceId={quote.convertedInvoiceId}
                 archivedAt={quote.archivedAt}
                 clientId={null}
@@ -206,6 +213,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
             <QuoteSentPanel
               quoteId={quote.id}
               archivedAt={quote.archivedAt}
+              organizationTimezone={organizationTimezone}
               companyDisplayName={companyDisplayName}
               readOnly={{
                 number: quote.number,
@@ -265,6 +273,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
           number={quote.number}
           status={quote.status}
           validUntil={quote.validUntil}
+          organizationTimezone={organizationTimezone}
           convertedInvoiceId={quote.convertedInvoiceId}
           target={{ leadId: quote.leadId, clientId: quote.clientId, lead: quote.lead, client: quote.client }}
           title={quote.title}
@@ -288,6 +297,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
           quoteId={quote.id}
           status={quote.status}
           validUntil={quote.validUntil}
+          organizationTimezone={organizationTimezone}
           convertedInvoiceId={quote.convertedInvoiceId}
           archivedAt={quote.archivedAt}
           clientId={canConvert ? quote.clientId : null}

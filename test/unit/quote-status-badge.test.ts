@@ -75,4 +75,26 @@ describe("deriveQuoteStatusDisplay — precedence (§N)", () => {
       label: "Converted",
     });
   });
+
+  it("F1.2C — forwards organizationTimezone/now to isQuoteExpired: a SENT Quote still within its own validUntil day in Asia/Bangkok renders as Sent, not Expired", () => {
+    const validUntil = new Date("2026-01-15T00:00:00.000Z");
+    expect(
+      deriveQuoteStatusDisplay({
+        status: "SENT",
+        validUntil,
+        convertedInvoiceId: null,
+        organizationTimezone: "Asia/Bangkok",
+        now: new Date("2026-01-15T16:59:59.999Z"),
+      }),
+    ).toEqual({ key: "SENT", label: "Sent" });
+    expect(
+      deriveQuoteStatusDisplay({
+        status: "SENT",
+        validUntil,
+        convertedInvoiceId: null,
+        organizationTimezone: "Asia/Bangkok",
+        now: new Date("2026-01-15T17:00:00.000Z"),
+      }),
+    ).toEqual({ key: "EXPIRED", label: "Expired" });
+  });
 });

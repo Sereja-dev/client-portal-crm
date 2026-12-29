@@ -39,6 +39,8 @@ import {
 import { ColumnVisibilityProvider } from "@/components/list/column-visibility-context";
 import { ColumnVisibilityControl } from "@/components/list/column-visibility-control";
 import { QuoteDesktopTable, type QuoteTableRow } from "@/components/quotes/quote-desktop-table";
+import { organizationCalendarDate } from "@/lib/quotes/status";
+import { getOrganizationTimezone } from "@/lib/calendar-events/queries";
 
 export const metadata: Metadata = {
   title: "Quotes — Aqenra",
@@ -75,7 +77,13 @@ export default async function QuotesPage({
   const resolvedSearchParams = await searchParams;
   const listParams = parseQuoteListParams(resolvedSearchParams);
 
-  const where = buildQuoteWhere(organizationId, listParams);
+  // F1.2C — resolved once per page load (never per row): every Quote on
+  // this page belongs to this same organization, so they all share one
+  // EXPIRED boundary and one displayed status derivation.
+  const organizationTimezone = await getOrganizationTimezone(organizationId);
+  const organizationToday = organizationCalendarDate(new Date(), organizationTimezone);
+
+  const where = buildQuoteWhere(organizationId, listParams, organizationToday);
   const orderBy = buildQuoteOrderBy(listParams);
 
   // A Quote target is Lead OR Client (§B) — creation only needs at least
@@ -155,7 +163,7 @@ export default async function QuotesPage({
         title: <TableCell>{quote.title ?? "—"}</TableCell>,
         status: (
           <TableCell>
-            <QuoteStatusBadge quote={quote} />
+            <QuoteStatusBadge quote={{ ...quote, organizationTimezone }} />
           </TableCell>
         ),
         total: (
@@ -366,7 +374,7 @@ export default async function QuotesPage({
                     }
                   />
                   {quote.title && <RecordCardField label="Title" value={quote.title} />}
-                  <RecordCardField label="Status" value={<QuoteStatusBadge quote={quote} />} />
+                  <RecordCardField label="Status" value={<QuoteStatusBadge quote={{ ...quote, organizationTimezone }} />} />
                   <RecordCardField
                     label="Total"
                     value={formatInvoiceCurrencyAmount(quote.total, quote.currency) ?? quote.total.toString()}

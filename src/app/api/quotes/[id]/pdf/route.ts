@@ -126,10 +126,14 @@ export async function GET(
     ? { name: quote.client?.name ?? "—", type: "CLIENT", email: quote.client?.email ?? null }
     : { name: quote.lead?.name ?? "—", type: "LEAD", email: quote.lead?.email ?? null };
 
+  // F1.2C — `profile` (the issuing organization's own) is already fetched
+  // above for the issuer snapshot; reusing its `timezone` here costs no
+  // extra query.
   const statusLabel = deriveQuoteStatusDisplay({
     status: quote.status,
     validUntil: quote.validUntil,
     convertedInvoiceId: quote.convertedInvoiceId,
+    organizationTimezone: profile.timezone,
   }).label;
 
   const viewModel = buildQuotePdfViewModel({

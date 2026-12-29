@@ -165,6 +165,21 @@ test.describe("Approve / decline", () => {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
     }
   });
+
+  test("F1.2C — a SENT quote whose validUntil is TODAY still shows decision buttons on the real Portal page (the previously-shipped bare instant comparison showed Expired, with no decision buttons, for all but the first instant of the day)", async ({
+    page,
+  }) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const quote = await seedQuote({ status: "SENT", sentAt: new Date().toISOString(), validUntil: `${today}T00:00:00.000Z` });
+    try {
+      await page.goto(`/portal/quotes/${quote.id}`);
+      await expect(page.getByText("Expired", { exact: true })).not.toBeVisible();
+      await expect(page.getByRole("button", { name: "Approve quote" })).toHaveCount(1);
+      await expect(page.getByRole("button", { name: "Decline quote" })).toHaveCount(1);
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
 });
 
 test.describe("Converted quote", () => {

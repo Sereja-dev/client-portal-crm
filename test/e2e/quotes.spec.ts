@@ -160,6 +160,40 @@ test.describe("Quotes list", () => {
       await dbQuery("invoice", "deleteMany", { where: { id: invoice.id } });
     }
   });
+
+  test("F1.2C — a SENT quote whose validUntil is TODAY shows Sent, not Expired, on the real rendered list (the previously-shipped bare instant comparison showed Expired for all but the first instant of the day)", async ({
+    context,
+    baseURL,
+    page,
+  }) => {
+    await injectTestSession(context, { id: fixtures.owner.id, email: fixtures.owner.email }, baseURL!);
+    const suffix = `${fixtures.runId}-${Date.now()}`;
+    const today = new Date().toISOString().slice(0, 10);
+    const boundary = await dbQuery<{ id: string; number: string }>("quote", "create", {
+      data: {
+        number: `E2E-Q-BOUNDARY-${suffix}`,
+        status: "SENT",
+        sentAt: new Date().toISOString(),
+        validUntil: `${today}T00:00:00.000Z`,
+        subtotal: "10.00",
+        discountAmount: "0.00",
+        taxAmount: "0.00",
+        total: "10.00",
+        organizationId: fixtures.orgA.id,
+        createdByUserId: fixtures.owner.id,
+        clientId: fixtures.clientA.id,
+      },
+    });
+
+    try {
+      await page.goto(`/quotes?q=${encodeURIComponent(suffix)}`);
+      const row = page.getByRole("row", { name: new RegExp(boundary.number) });
+      await expect(row.getByText("Sent", { exact: true })).toBeVisible();
+      await expect(row.getByText("Expired", { exact: true })).not.toBeVisible();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: boundary.id } });
+    }
+  });
 });
 
 test.describe("Create quote", () => {

@@ -27,9 +27,56 @@ import type { QuoteStatus } from "@/generated/prisma/browser";
 export type QuoteExpiryInput = {
   status: QuoteStatus;
   validUntil: Date | null;
+  /**
+   * The issuing organization's own persisted IANA timezone (see
+   * src/lib/calendar-events/queries.ts's own getOrganizationTimezone() —
+   * the established, single source for this app's per-organization
+   * timezone, reused here rather than inventing a second one). Never the
+   * server's ambient zone, the viewer's browser zone, or another
+   * organization's. Falls back to "UTC" (organizationCalendarDate()'s own
+   * behavior below) when omitted, null, empty, or not a timezone this
+   * runtime's ICU data recognizes — the same validation convention
+   * src/lib/validation/company-profile.ts's own VALID_TIMEZONES already
+   * uses (Intl.supportedValuesOf("timeZone") membership, never a
+   * try/catch RangeError probe).
+   */
+  organizationTimezone?: string | null;
   /** Injected for determinism/testability — defaults to `new Date()` only at the call site, never read from module state. */
   now?: Date;
 };
+
+// Real platform data, not a hand-maintained list — same one-line
+// duplicated-by-convention pattern src/lib/validation/company-profile.ts
+// already establishes for this exact check (that file's own comment:
+// "no shared constant exists to import — each validation module keeps its
+// own copy by established convention").
+const VALID_TIMEZONES = new Set(Intl.supportedValuesOf("timeZone"));
+
+/**
+ * The issuing organization's own current calendar date at `now`, in its
+ * own timezone — represented in the identical UTC-midnight date-only
+ * convention `validUntil` already uses (src/lib/invoices/date-only.ts's
+ * own parseDateOnly contract), so a plain numeric `.getTime()` comparison
+ * against `validUntil` is always correct. No fixed-24-hour-duration
+ * arithmetic anywhere: leap days, DST transitions, and month/year
+ * boundaries all fall out correctly for free, because `Intl`'s own
+ * formatted wall-clock date components already account for every one of
+ * them — converting an INSTANT to a local calendar date (unlike the
+ * reverse direction) is never ambiguous or nonexistent, so no fixed-point
+ * resolution of the kind src/lib/calendar-events/timezone.ts's own
+ * resolveWallClockToInstant() needs is required here.
+ */
+export function organizationCalendarDate(now: Date, organizationTimezone?: string | null): Date {
+  const timeZone = organizationTimezone && VALID_TIMEZONES.has(organizationTimezone) ? organizationTimezone : "UTC";
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  return new Date(Date.UTC(get("year"), get("month") - 1, get("day")));
+}
 
 /**
  * EXPIRED is derived, never stored: only a SENT Quote can be expired (a
@@ -39,12 +86,20 @@ export type QuoteExpiryInput = {
  * Quote for a fresh round is what the DRAFT-first re-send rule is for,
  * not this check). `validUntil === null` means "no expiry was ever set"
  * — never treated as expired.
+ *
+ * Boundary (approved correction — F1.2C): a Quote remains valid through
+ * its ENTIRE selected `validUntil` calendar day, inclusive, in the
+ * issuing organization's own local timezone — it becomes expired only at
+ * the start of the following organization-local calendar day, never a
+ * few hours into `validUntil`'s own day (the previously-shipped bare
+ * instant comparison's own defect, confirmed and fixed here).
  */
-export function isQuoteExpired({ status, validUntil, now }: QuoteExpiryInput): boolean {
+export function isQuoteExpired({ status, validUntil, organizationTimezone, now }: QuoteExpiryInput): boolean {
   if (status !== "SENT") return false;
   if (validUntil === null) return false;
   const reference = now ?? new Date();
-  return validUntil.getTime() < reference.getTime();
+  const organizationToday = organizationCalendarDate(reference, organizationTimezone);
+  return validUntil.getTime() < organizationToday.getTime();
 }
 
 export type QuoteConvertedInput = {
@@ -80,7 +135,7 @@ export function isQuoteEditable(status: QuoteStatus, convertedInvoiceId?: string
  * Quote must be reactivated (moved back to DRAFT and re-sent) before it
  * can be approved again, never approved directly past its own deadline.
  */
-export function isQuoteApprovable({ status, validUntil, now }: QuoteExpiryInput): boolean {
+export function isQuoteApprovable({ status, validUntil, organizationTimezone, now }: QuoteExpiryInput): boolean {
   if (status !== "SENT") return false;
-  return !isQuoteExpired({ status, validUntil, now });
+  return !isQuoteExpired({ status, validUntil, organizationTimezone, now });
 }

@@ -84,10 +84,22 @@ export function computeQuoteActiveFilterCount(
 export function buildQuoteWhere(
   organizationId: string,
   { q, status, targetType, archived }: Pick<QuoteListParams, "q" | "status" | "targetType" | "archived">,
+  /**
+   * F1.2C — the issuing organization's own current local calendar date
+   * (src/lib/quotes/status.ts's own organizationCalendarDate()),
+   * UTC-midnight-represented exactly like `validUntil` itself, so the
+   * EXPIRED filter below matches isQuoteExpired()'s identical
+   * organization-local, whole-day-inclusive boundary. Optional and
+   * defaults to `new Date()` (this process's own ambient instant, the
+   * prior behavior) only so existing callers that don't yet resolve an
+   * organization timezone are unaffected; every real page should resolve
+   * and pass this explicitly.
+   */
+  organizationToday: Date = new Date(),
 ): Prisma.QuoteWhereInput {
   const statusFilter: Prisma.QuoteWhereInput =
     status === "EXPIRED"
-      ? { status: "SENT", validUntil: { lt: new Date() } }
+      ? { status: "SENT", validUntil: { lt: organizationToday } }
       : status === "CONVERTED"
         ? { convertedInvoiceId: { not: null } }
         : status
