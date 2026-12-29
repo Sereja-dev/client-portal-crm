@@ -13,17 +13,17 @@ import { describe, expect, it } from "vitest";
  * below is a plain literal, independently chosen — never computed via
  * an ambient-timezone-dependent expression.
  *
- * issueDate, validUntil and the DRAFT row's createdAt are always three
- * distinct fixture instants, each with its own distinct expected
- * calendar date — assertions below are scoped to the actual rendered
- * row/card for that field, not whole-HTML occurrence counts, so a
- * regression that swapped two fields or rendered one twice would be
- * caught directly rather than coincidentally passing a count check.
+ * Every assertion below is scoped to the ONE table cell (desktop) or
+ * the ONE card field (mobile) that is actually supposed to hold a
+ * given value — never a whole-row/whole-card occurrence count, which
+ * cannot tell two fields being swapped (e.g. issueDate rendered in the
+ * Valid until cell and vice versa) apart from both values correctly
+ * appearing once each, in the right place.
  */
 
 const PROBE_SCRIPT = path.join(process.cwd(), "test", "support", "client-quotes-tab-tz-probe.tsx");
 
-type ProbeResult = { resolvedTimeZone: string; html: string };
+type ProbeResult = { resolvedTimeZone: string; resolvedLocale: string; html: string };
 
 function runProbeInIsolatedProcess(
   issueDateIso: string,
@@ -43,7 +43,12 @@ function runProbeInIsolatedProcess(
  * Splits static-markup HTML into each top-level <tagName>'s own outer
  * HTML fragment, bounded by that element's own matching close tag —
  * see client-quotes-tab-document-date.test.tsx's own identical helper
- * for the full rationale.
+ * for the full rationale. Safe for a nested tag only when that tag
+ * never nests inside itself within the scanned fragment (true here for
+ * every tag this file scans: <td>/<div>/<span> each appear only as
+ * direct siblings within their own immediate parent in this
+ * component's actual markup, confirmed by reading quotes-tab.tsx and
+ * record-list.tsx directly).
  */
 function topLevelFragments(html: string, tagName: string): string[] {
   const marker = `<${tagName}`;
@@ -80,10 +85,45 @@ function rowsByRepresentation(html: string): { desktop: { sent: string; draft: s
   };
 }
 
+/**
+ * Desktop column order in quotes-tab.tsx's own <TableHead>: Quote # (0),
+ * Status (1), Date (2), Valid until (3), Total (4) — a fixed, directly
+ * read-from-source mapping, not inferred.
+ */
+const DESKTOP_COLUMN = { date: 2, validUntil: 3 } as const;
+
+function desktopCell(rowFragment: string, column: (typeof DESKTOP_COLUMN)[keyof typeof DESKTOP_COLUMN]): string {
+  const cells = topLevelFragments(rowFragment, "td");
+  const cell = cells[column];
+  if (!cell) throw new Error(`No <td> at column ${column} (row has ${cells.length} cells)`);
+  return cell;
+}
+
+/**
+ * Mobile: each RecordCardField renders as its own sibling <div>, whose
+ * first <span> is the label and second <span> is the value (see
+ * record-list.tsx's own RecordCardField). Resolves the one field whose
+ * label matches, then returns ONLY that field's own value span — never
+ * the whole card.
+ */
+function mobileFieldValue(cardFragment: string, labelSubstring: string): string {
+  const fieldDivs = topLevelFragments(cardFragment, "div");
+  const match = fieldDivs.find((div) => {
+    const spans = topLevelFragments(div, "span");
+    return spans[0]?.includes(labelSubstring);
+  });
+  if (!match) throw new Error(`No field with label containing "${labelSubstring}" found among ${fieldDivs.length} fields`);
+  const spans = topLevelFragments(match, "span");
+  const valueSpan = spans[1];
+  if (!valueSpan) throw new Error(`Field "${labelSubstring}" has no value span`);
+  return valueSpan;
+}
+
 const ISSUE_DATE_ISO = "2026-09-14T00:00:00.000Z";
 const ISSUE_DATE_EXPECTED = "9/14/2026";
 const VALID_UNTIL_ISO = "2026-10-14T00:00:00.000Z";
 const VALID_UNTIL_EXPECTED = "10/14/2026";
+const DRAFT_VALID_UNTIL_EXPECTED = "7/4/2025"; // matches the probe's own fixed DRAFT_VALID_UNTIL_ISO
 
 // Pre-hydration (server-rendered) createdAt must always render as the
 // UTC calendar day, regardless of the server process's own ambient
@@ -98,61 +138,88 @@ const TIMEZONES = ["UTC", "America/Los_Angeles", "Asia/Bangkok", "Asia/Tokyo"] a
 
 describe("ClientQuotesTab — preserves the intended calendar day across real, isolated server-process timezones", () => {
   for (const timeZone of TIMEZONES) {
-    it(`a SENT quote's issueDate (${ISSUE_DATE_ISO} -> "${ISSUE_DATE_EXPECTED}") and validUntil (${VALID_UNTIL_ISO} -> "${VALID_UNTIL_EXPECTED}") each render their own correct, distinct date, under a real, isolated ${timeZone} process`, () => {
+    it(`a SENT quote's Date cell holds exactly issueDate (${ISSUE_DATE_ISO} -> "${ISSUE_DATE_EXPECTED}") and its Valid until cell holds exactly validUntil (${VALID_UNTIL_ISO} -> "${VALID_UNTIL_EXPECTED}") — neither swapped, under a real, isolated ${timeZone} process`, () => {
       const result = runProbeInIsolatedProcess(ISSUE_DATE_ISO, VALID_UNTIL_ISO, "2024-01-01T00:00:00.000Z", timeZone);
       expect(result.resolvedTimeZone).toBe(timeZone);
 
       const rows = rowsByRepresentation(result.html);
-      for (const [label, sentRow] of [
-        ["desktop", rows.desktop.sent],
-        ["mobile", rows.mobile.sent],
-      ] as const) {
-        expect(sentRow, `${label} SENT row`).toContain(ISSUE_DATE_EXPECTED);
-        expect(sentRow, `${label} SENT row`).toContain(VALID_UNTIL_EXPECTED);
-        // Neither field's value substitutes for the other's — ruling out
-        // a regression that renders the same (wrong) field twice.
-        expect(sentRow.match(new RegExp(ISSUE_DATE_EXPECTED.replace("/", "\\/"), "g")), `${label} SENT row issueDate count`).toHaveLength(1);
-        expect(sentRow.match(new RegExp(VALID_UNTIL_EXPECTED.replace("/", "\\/"), "g")), `${label} SENT row validUntil count`).toHaveLength(1);
-      }
+
+      const desktopDateCell = desktopCell(rows.desktop.sent, DESKTOP_COLUMN.date);
+      expect(desktopDateCell, "desktop Date cell").toContain("Issue date");
+      expect(desktopDateCell, "desktop Date cell").toContain(ISSUE_DATE_EXPECTED);
+      expect(desktopDateCell, "desktop Date cell").not.toContain(VALID_UNTIL_EXPECTED);
+
+      const desktopValidUntilCell = desktopCell(rows.desktop.sent, DESKTOP_COLUMN.validUntil);
+      expect(desktopValidUntilCell, "desktop Valid until cell").toContain(VALID_UNTIL_EXPECTED);
+      expect(desktopValidUntilCell, "desktop Valid until cell").not.toContain(ISSUE_DATE_EXPECTED);
+
+      const mobileDateField = mobileFieldValue(rows.mobile.sent, "Issue date");
+      expect(mobileDateField, "mobile Issue date field").toContain(ISSUE_DATE_EXPECTED);
+      expect(mobileDateField, "mobile Issue date field").not.toContain(VALID_UNTIL_EXPECTED);
+
+      const mobileValidUntilField = mobileFieldValue(rows.mobile.sent, "Valid until");
+      expect(mobileValidUntilField, "mobile Valid until field").toContain(VALID_UNTIL_EXPECTED);
+      expect(mobileValidUntilField, "mobile Valid until field").not.toContain(ISSUE_DATE_EXPECTED);
     });
 
     for (const { iso, expected } of CREATED_AT_FIXTURES) {
-      it(`a DRAFT quote's pre-hydration createdAt ${iso} renders "${expected}" in its own Created field, under a real, isolated ${timeZone} process`, () => {
+      it(`a DRAFT quote's Created field holds exactly createdAt ${iso} -> "${expected}" and its own Valid until field holds its own independent value, under a real, isolated ${timeZone} process`, () => {
         const result = runProbeInIsolatedProcess(ISSUE_DATE_ISO, VALID_UNTIL_ISO, iso, timeZone);
         expect(result.resolvedTimeZone).toBe(timeZone);
 
         const rows = rowsByRepresentation(result.html);
-        for (const [label, draftRow] of [
-          ["desktop", rows.desktop.draft],
-          ["mobile", rows.mobile.draft],
-        ] as const) {
-          expect(draftRow, `${label} DRAFT row`).toContain("Created");
-          expect(draftRow, `${label} DRAFT row`).toContain(expected);
-          expect(draftRow, `${label} DRAFT row`).not.toContain("Issue date");
-        }
+
+        const desktopDateCell = desktopCell(rows.desktop.draft, DESKTOP_COLUMN.date);
+        expect(desktopDateCell, "desktop Date cell").toContain("Created");
+        expect(desktopDateCell, "desktop Date cell").toContain(expected);
+        expect(desktopDateCell, "desktop Date cell").not.toContain("Issue date");
+        expect(desktopDateCell, "desktop Date cell").not.toContain(DRAFT_VALID_UNTIL_EXPECTED);
+
+        const desktopValidUntilCell = desktopCell(rows.desktop.draft, DESKTOP_COLUMN.validUntil);
+        expect(desktopValidUntilCell, "desktop Valid until cell").toContain(DRAFT_VALID_UNTIL_EXPECTED);
+        expect(desktopValidUntilCell, "desktop Valid until cell").not.toContain(expected);
+
+        const mobileDateField = mobileFieldValue(rows.mobile.draft, "Created");
+        expect(mobileDateField, "mobile Created field").toContain(expected);
+        expect(mobileDateField, "mobile Created field").not.toContain(DRAFT_VALID_UNTIL_EXPECTED);
+
+        const mobileValidUntilField = mobileFieldValue(rows.mobile.draft, "Valid until");
+        expect(mobileValidUntilField, "mobile Valid until field").toContain(DRAFT_VALID_UNTIL_EXPECTED);
+        expect(mobileValidUntilField, "mobile Valid until field").not.toContain(expected);
       });
     }
   }
 
-  it("an ambient non-en-US OS locale (de-DE) cannot change the intended en-US display convention — scoped to the actual SENT/DRAFT rows, under UTC", () => {
+  it("an ambient non-en-US OS locale (de-DE) cannot change the intended en-US display convention — field-scoped, under UTC — with the child process's own resolved locale explicitly confirmed", () => {
     const result = runProbeInIsolatedProcess(ISSUE_DATE_ISO, VALID_UNTIL_ISO, "2024-01-01T00:00:00.000Z", "UTC", {
       LANG: "de_DE.UTF-8",
       LC_ALL: "de_DE.UTF-8",
     });
     expect(result.resolvedTimeZone).toBe("UTC");
+    // Setting LANG/LC_ALL alone does not prove the child process's own
+    // Intl machinery actually adopted that locale — confirm directly.
+    expect(result.resolvedLocale).toBe("de-DE");
 
     const rows = rowsByRepresentation(result.html);
-    for (const [label, sentRow] of [
-      ["desktop", rows.desktop.sent],
-      ["mobile", rows.mobile.sent],
-    ] as const) {
-      // de-DE's own convention is DD.MM.YYYY — if the ambient locale ever
-      // leaked through an un-pinned formatter call, this would fail here
-      // instead of silently matching whatever the CI runner's own
-      // locale happens to be.
-      expect(sentRow, `${label} SENT row`).toContain(ISSUE_DATE_EXPECTED);
-      expect(sentRow, `${label} SENT row`).toContain(VALID_UNTIL_EXPECTED);
-      expect(sentRow, `${label} SENT row`).not.toMatch(/14\.09\.2026|14\.10\.2026/);
-    }
+
+    // de-DE's own convention is DD.MM.YYYY — if the ambient locale ever
+    // leaked through an un-pinned formatter call, these field-scoped
+    // checks would fail here instead of silently matching whatever the
+    // CI runner's own locale happens to be.
+    const desktopDateCell = desktopCell(rows.desktop.sent, DESKTOP_COLUMN.date);
+    expect(desktopDateCell).toContain(ISSUE_DATE_EXPECTED);
+    expect(desktopDateCell).not.toMatch(/14\.09\.2026/);
+
+    const desktopValidUntilCell = desktopCell(rows.desktop.sent, DESKTOP_COLUMN.validUntil);
+    expect(desktopValidUntilCell).toContain(VALID_UNTIL_EXPECTED);
+    expect(desktopValidUntilCell).not.toMatch(/14\.10\.2026/);
+
+    const mobileDateField = mobileFieldValue(rows.mobile.sent, "Issue date");
+    expect(mobileDateField).toContain(ISSUE_DATE_EXPECTED);
+    expect(mobileDateField).not.toMatch(/14\.09\.2026/);
+
+    const mobileValidUntilField = mobileFieldValue(rows.mobile.sent, "Valid until");
+    expect(mobileValidUntilField).toContain(VALID_UNTIL_EXPECTED);
+    expect(mobileValidUntilField).not.toMatch(/14\.10\.2026/);
   });
 });

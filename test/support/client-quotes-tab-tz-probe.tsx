@@ -9,11 +9,11 @@
  * canonical formatter, not only that the formatter is correct in
  * isolation (date-only-tz-probe.ts's own concern).
  *
- * issueDate, validUntil and the DRAFT row's createdAt are always three
- * distinct instants (see the CLI argument doc below) — a probe that
- * reused one value across them could not detect the two fields being
- * swapped, or one field's value being rendered twice in place of its
- * sibling's.
+ * The SENT row's issueDate/validUntil (CLI arguments), the DRAFT row's
+ * createdAt (CLI argument) and the DRAFT row's own validUntil (fixed
+ * below) are always four distinct instants — a probe that reused one
+ * value across them could not detect two fields being swapped, or one
+ * field's value being rendered twice in place of its sibling's.
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { Prisma } from "../../src/generated/prisma/client";
@@ -48,6 +48,13 @@ const sentRow: ClientQuoteRow = {
   archivedAt: null,
 };
 
+// DRAFT's own validUntil — fixed, deliberately distinct from every
+// other date value this probe ever renders (createdAt, issueDate, the
+// SENT row's validUntil), so a DRAFT row's "Created" value and its own,
+// independent "Valid until" field can each be checked on their own,
+// never satisfied by the other's value.
+const DRAFT_VALID_UNTIL_ISO = "2025-07-04T00:00:00.000Z";
+
 const draftRow: ClientQuoteRow = {
   id: "22222222-2222-2222-2222-222222222222",
   number: "Q-PROBE-DRAFT",
@@ -58,17 +65,29 @@ const draftRow: ClientQuoteRow = {
   currency: "USD",
   createdAt: new Date(draftCreatedAtIso),
   issueDate: new Date("2099-01-01T00:00:00.000Z"),
-  validUntil: null,
+  validUntil: new Date(DRAFT_VALID_UNTIL_ISO),
   archivedAt: null,
 };
 
+// A fixed, deterministic reference instant — never this process's own
+// ambient wall-clock time — so QuoteStatusBadge's expiration derivation
+// is reproducible across every run and every timezone, exactly like
+// every other reference-instant fixture already established elsewhere
+// in this test suite (e.g. client-quotes-tab-document-date.test.tsx's
+// own NOW constant).
+const DETERMINISTIC_NOW = new Date("2026-06-15T12:00:00.000Z");
+
 const html = renderToStaticMarkup(
-  <ClientQuotesTab clientId="probe-client" quotes={[sentRow, draftRow]} organizationTimezone={null} now={new Date()} />,
+  <ClientQuotesTab clientId="probe-client" quotes={[sentRow, draftRow]} organizationTimezone={null} now={DETERMINISTIC_NOW} />,
 );
 
 process.stdout.write(
   JSON.stringify({
     resolvedTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    // Reported so a caller that sets LANG/LC_ALL can confirm the
+    // runtime actually adopted that locale, rather than assuming the
+    // env var took effect.
+    resolvedLocale: Intl.DateTimeFormat().resolvedOptions().locale,
     html,
   }),
 );

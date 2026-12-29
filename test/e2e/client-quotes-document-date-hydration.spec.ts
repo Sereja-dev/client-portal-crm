@@ -376,6 +376,31 @@ for (const { label: tzLabel, timezoneId } of [
  */
 const LONG_NUMBER_SUFFIX = "ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789";
 
+/**
+ * Desktop column order in quotes-tab.tsx's own <TableHead>: Quote # (0),
+ * Status (1), Date (2), Valid until (3), Total (4). The desktop Date
+ * cell carries its own inline "Issue date"/"Created" label per row, but
+ * the desktop Valid until cell does NOT (its label is only the shared
+ * column header, never repeated per row) — so Valid until can only be
+ * resolved positionally on desktop, while every other field here can be
+ * resolved by its own inline label on both representations.
+ */
+const DESKTOP_COLUMN = { quoteNumber: 0, status: 1, date: 2, validUntil: 3, total: 4 } as const;
+
+function desktopColumnValue(row: Locator, column: (typeof DESKTOP_COLUMN)[keyof typeof DESKTOP_COLUMN]): Locator {
+  return row.locator("td").nth(column);
+}
+
+/**
+ * Mobile: each RecordCardField's own label span is immediately followed
+ * by its own value span (see record-list.tsx's own RecordCardField) —
+ * scoping to that one value, never the whole card, so a value that
+ * happens to also appear in a DIFFERENT field could not satisfy this.
+ */
+function mobileFieldValue(row: Locator, labelText: string): Locator {
+  return row.getByText(labelText, { exact: true }).locator("xpath=following-sibling::span[1]");
+}
+
 let responsiveFixtures: TestFixtures;
 let longNumberArchivedId: string;
 let longNumberArchivedNumber: string;
@@ -464,14 +489,42 @@ test.describe("Client Hub Quotes — responsive layout and navigation", () => {
 
       await page.goto(`/clients/${responsiveFixtures.clientA.id}?tab=quotes`);
 
+      const isDesktop = viewportSize === null;
       const archivedRow = await resolveSingleVisibleRow(page, longNumberArchivedNumber);
-      await expect(archivedRow).toContainText(longNumberArchivedNumber);
-      await expect(archivedRow).toContainText("Archived");
-      await expect(archivedRow).toContainText("Approved");
-      await expect(archivedRow).toContainText("Issue date");
-      // The null validUntil placeholder renders in its own field, not
-      // silently dropped or substituted with the issueDate value.
-      await expect(archivedRow).toContainText("—");
+
+      const quoteNumberField = isDesktop
+        ? desktopColumnValue(archivedRow, DESKTOP_COLUMN.quoteNumber)
+        : mobileFieldValue(archivedRow, "Quote #");
+      await expect(quoteNumberField).toContainText(longNumberArchivedNumber);
+      await expect(quoteNumberField).toContainText("Archived");
+
+      const statusField = isDesktop ? desktopColumnValue(archivedRow, DESKTOP_COLUMN.status) : mobileFieldValue(archivedRow, "Status");
+      await expect(statusField).toContainText("Approved");
+
+      // Desktop: the "Issue date" label and its value share one <td>, so
+      // the same locator carries both. Mobile: RecordCardField's own
+      // value span (what mobileFieldValue resolves to) holds only the
+      // value — the label itself is the PRECEDING sibling span, checked
+      // separately here.
+      const dateField = isDesktop ? desktopColumnValue(archivedRow, DESKTOP_COLUMN.date) : mobileFieldValue(archivedRow, "Issue date");
+      if (isDesktop) {
+        await expect(dateField).toContainText("Issue date");
+      } else {
+        await expect(archivedRow.getByText("Issue date", { exact: true })).toBeVisible();
+      }
+      await expect(dateField).toContainText("6/1/2026");
+
+      // The null validUntil placeholder renders in its own field as the
+      // em dash alone — never dropped, never substituted with the
+      // issueDate value.
+      const validUntilField = isDesktop
+        ? desktopColumnValue(archivedRow, DESKTOP_COLUMN.validUntil)
+        : mobileFieldValue(archivedRow, "Valid until");
+      await expect(validUntilField).toHaveText("—");
+
+      const totalField = isDesktop ? desktopColumnValue(archivedRow, DESKTOP_COLUMN.total) : mobileFieldValue(archivedRow, "Total");
+      await expect(totalField).toContainText(formatCurrency(500, "USD"));
+
       await assertRowLayoutIsReadable(page, archivedRow);
       await assertNoClippingOrOverlap(archivedRow);
 

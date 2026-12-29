@@ -297,9 +297,9 @@ describe("Client Profile Hub — relationship tab query isolation", () => {
     expect(archived.archivedAt).toEqual(archivedAt);
   });
 
-  it("Quotes: cross-organization isolation — Organization A's Client Hub never receives Organization B's quotes, even for an identically-named client", async () => {
-    const client = await createClient(fixtures.orgA.id);
-    const foreignOrgClient = await prisma.client.create({
+  it("Quotes: cross-organization isolation — organizationId is genuinely enforced, not merely implied by clientId filtering", async () => {
+    const clientInOrgA = await createClient(fixtures.orgA.id);
+    const clientInOrgB = await prisma.client.create({
       data: { name: uniqueName(), organizationId: fixtures.orgB.id, userId: fixtures.orgBOwner.id },
     });
 
@@ -313,7 +313,7 @@ describe("Client Profile Hub — relationship tab query isolation", () => {
         total: "20.00",
         organizationId: fixtures.orgA.id,
         createdByUserId: fixtures.owner.id,
-        clientId: client.id,
+        clientId: clientInOrgA.id,
       },
     });
     await prisma.quote.create({
@@ -326,19 +326,36 @@ describe("Client Profile Hub — relationship tab query isolation", () => {
         total: "20.00",
         organizationId: fixtures.orgB.id,
         createdByUserId: fixtures.orgBOwner.id,
-        clientId: foreignOrgClient.id,
+        clientId: clientInOrgB.id,
       },
     });
 
-    const rows = await fetchClientQuotes(fixtures.orgA.id, client.id);
-    expect(rows.map((r) => r.number)).toEqual([`${PREFIX}-q-org-a`]);
+    // Confirm both clients genuinely have a Quote in the database
+    // before relying on an empty result from the cross-pair calls below
+    // to mean anything — otherwise an empty array could just as well
+    // mean "this client has no quotes at all", proving nothing about
+    // organizationId enforcement specifically.
+    const correctPairOrgA = await fetchClientQuotes(fixtures.orgA.id, clientInOrgA.id);
+    expect(correctPairOrgA.map((r) => r.number)).toEqual([`${PREFIX}-q-org-a`]);
+    const correctPairOrgB = await fetchClientQuotes(fixtures.orgB.id, clientInOrgB.id);
+    expect(correctPairOrgB.map((r) => r.number)).toEqual([`${PREFIX}-q-org-b`]);
 
-    // The same clientId genuinely exists under Organization B too (a
-    // real cross-tenant id collision, not merely a different client) —
-    // fetchClientQuotes must still return nothing for it under orgA's
-    // own organizationId, and the correct one row under orgB's.
-    const rowsUnderOtherOrgSameClientId = await fetchClientQuotes(fixtures.orgB.id, foreignOrgClient.id);
-    expect(rowsUnderOtherOrgSameClientId.map((r) => r.number)).toEqual([`${PREFIX}-q-org-b`]);
+    // clientInOrgA and clientInOrgB are two distinct Client rows with
+    // two distinct ids — there is no id collision here. The real
+    // isolation question this asks is whether organizationId is
+    // actually load-bearing in fetchClientQuotes's own `where` clause,
+    // or whether clientId filtering alone would happen to produce the
+    // same correct result (which it would, since clientId is already
+    // unique per row) and silently mask a missing organizationId check.
+    // Crossing clientId with the OTHER organization's id is the only
+    // way to tell the difference: if organizationId were dropped from
+    // the query, clientInOrgB.id would still correctly resolve to its
+    // one real Quote regardless of which organizationId is passed,
+    // and both assertions below would fail.
+    const wrongOrgForClientB = await fetchClientQuotes(fixtures.orgA.id, clientInOrgB.id);
+    expect(wrongOrgForClientB).toEqual([]);
+    const wrongOrgForClientA = await fetchClientQuotes(fixtures.orgB.id, clientInOrgA.id);
+    expect(wrongOrgForClientA).toEqual([]);
   });
 
   it("Quotes: results are returned in the query's own createdAt-descending order, not re-sorted by this test", async () => {
