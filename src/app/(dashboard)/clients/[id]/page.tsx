@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentMembership } from "@/lib/current-user";
+import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
 import { prisma } from "@/lib/prisma";
 import { parseEnumParam, type RawSearchParams } from "@/lib/list-params";
 import { isUuid } from "@/lib/validation/time-entry";
@@ -192,7 +193,16 @@ export default async function ClientProfilePage({
         )}
 
         {activeTab === "quotes" && (
-          <ClientQuotesTab clientId={client.id} quotes={await fetchClientQuotes(organizationId, client.id)} />
+          <ClientQuotesTab
+            clientId={client.id}
+            quotes={await fetchClientQuotes(organizationId, client.id)}
+            organizationTimezone={await resolveQuoteOrganizationTimezone(organizationId)}
+            // F1.2C pre-push hardening §3 — one shared reference instant
+            // for every row's own status badge on this render, never a
+            // per-row independent `new Date()` (isQuoteExpired's own
+            // default when no `now` is passed).
+            now={new Date()}
+          />
         )}
 
         {activeTab === "contracts" && (

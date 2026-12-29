@@ -13,7 +13,7 @@ import {
   unarchiveQuoteAction,
   convertQuoteToInvoiceAction,
 } from "@/app/(dashboard)/quotes/actions";
-import { isQuoteConverted, isQuoteExpired } from "@/lib/quotes/status";
+import { isQuoteConverted } from "@/lib/quotes/status";
 import type { QuoteStatusValue } from "@/lib/validation/quote";
 
 const RATE_LIMIT_MESSAGE = "Too many requests. Please try again later.";
@@ -40,7 +40,7 @@ const SECONDARY_LINK_CLASSES =
 export function QuoteLifecycleControls({
   quoteId,
   status,
-  validUntil,
+  expired,
   convertedInvoiceId,
   archivedAt,
   clientId,
@@ -48,7 +48,26 @@ export function QuoteLifecycleControls({
 }: {
   quoteId: string;
   status: QuoteStatusValue;
-  validUntil: Date | null;
+  /**
+   * Whether this Quote is currently derived-EXPIRED, computed ONCE,
+   * server-side, by the page that renders this component (via
+   * isQuoteExpired()) and passed down as a plain boolean — never
+   * recomputed here from validUntil/organizationTimezone (F1.2C pre-push
+   * hardening §5). This is a deliberate SSR/hydration-safety fix: this
+   * component is the one "use client" surface in the Quote domain that
+   * gates a real control's visibility (Reopen) on expiration, and an
+   * independent, client-side isQuoteExpired() call here would evaluate
+   * its own fresh `new Date()` at hydration time, moments after the
+   * server's own render — a real (if narrow) risk of the two disagreeing
+   * right at organization-local midnight. Taking the already-computed
+   * value as a prop instead removes that risk entirely: the identical
+   * value is embedded in the RSC payload for both the SSR and the
+   * initial client render, so there is nothing left to disagree about.
+   * Server-side action guards (reopenQuoteAction, etc.) remain the sole
+   * authority at the actual moment of submission — this prop only ever
+   * controls what the UI offers to click, never what the server accepts.
+   */
+  expired: boolean;
   convertedInvoiceId: string | null;
   archivedAt: Date | null;
   /** Only present when status === APPROVED and not yet converted — the page never passes this otherwise. */
@@ -63,7 +82,6 @@ export function QuoteLifecycleControls({
   const convertDialogRef = useRef<ConvertToInvoiceDialogHandle>(null);
 
   const converted = isQuoteConverted({ convertedInvoiceId });
-  const expired = isQuoteExpired({ status, validUntil });
   const isArchived = archivedAt !== null;
 
   const canReopen = !converted && (status === "DECLINED" || (status === "SENT" && expired));

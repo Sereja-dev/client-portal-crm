@@ -6,6 +6,7 @@ import { formatDateOnlyForDisplay } from "@/lib/invoices/date-only";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { deriveQuoteStatusDisplay } from "@/lib/quotes/status-display";
+import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
 import {
   Table,
   TableHead,
@@ -26,7 +27,15 @@ import {
  */
 export default async function PortalQuotesPage() {
   const { clientId, organizationId } = await getCurrentPortalUser();
-  const quotes = await getPortalQuotes(clientId, organizationId);
+  const [quotes, organizationTimezone] = await Promise.all([
+    getPortalQuotes(clientId, organizationId),
+    resolveQuoteOrganizationTimezone(organizationId),
+  ]);
+  // F1.2C pre-push hardening §3 — one shared reference instant for every
+  // row's own status derivation on this render, never a per-row
+  // independent `new Date()` (deriveQuoteStatusDisplay/isQuoteExpired's
+  // own default when no `now` is passed).
+  const now = new Date();
 
   return (
     <div>
@@ -51,7 +60,7 @@ export default async function PortalQuotesPage() {
           </TableHead>
           <TableBody>
             {quotes.map((quote) => {
-              const { key, label } = deriveQuoteStatusDisplay(quote);
+              const { key, label } = deriveQuoteStatusDisplay({ ...quote, organizationTimezone, now });
               return (
                 <TableRow key={quote.id}>
                   <TableCell emphasis>

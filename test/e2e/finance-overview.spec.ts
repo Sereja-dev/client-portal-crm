@@ -187,6 +187,47 @@ test.describe("Finance Overview", () => {
     await expect(quotesCard).not.toContainText("$");
   });
 
+  // F1.2C pre-push hardening §3 — see test/e2e/quotes.spec.ts's own
+  // identical header comment: the exact boundary is proven
+  // deterministically at the integration layer
+  // (test/integration/finance/overview.test.ts); this E2E test uses a
+  // safely-buffered near-term date rather than literal "today" to avoid
+  // any risk of the test itself racing real UTC midnight.
+  test("F1.2C — a SENT quote still within its own validity window still counts as awaiting approval on the real rendered page", async ({
+    context,
+    baseURL,
+    page,
+  }) => {
+    await actAs(context, baseURL!, fixtures.owner, fixtures.orgA.id);
+
+    await page.goto("/finance");
+    const quotesCard = page.getByText("Quotes awaiting approval").locator("..");
+    const before = await quotesCard.textContent();
+
+    const nearTermValidUntil = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const boundaryQuote = await dbQuery<{ id: string }>("quote", "create", {
+      data: {
+        number: `FO-Q-BOUNDARY-${Date.now()}`,
+        organizationId: fixtures.orgA.id,
+        clientId: fixtures.clientA.id,
+        subtotal: "500.00",
+        total: "500.00",
+        createdByUserId: fixtures.owner.id,
+        status: "SENT",
+        sentAt: new Date().toISOString(),
+        validUntil: `${nearTermValidUntil}T00:00:00.000Z`,
+      },
+    });
+    extraQuoteIds = [boundaryQuote.id];
+
+    await page.goto("/finance");
+    await expect(quotesCard).toBeVisible();
+    const after = await quotesCard.textContent();
+
+    const countOf = (text: string | null) => Number(text?.match(/\d+/)?.[0] ?? NaN);
+    expect(countOf(after)).toBe(countOf(before) + 1);
+  });
+
   test("390x900: Finance header, tabs, currency selector, and KPI cards fit with no destructive page-level horizontal overflow", async ({
     context,
     baseURL,

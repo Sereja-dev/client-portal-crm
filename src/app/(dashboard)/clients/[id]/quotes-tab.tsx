@@ -22,7 +22,19 @@ function formatDate(date: Date | null): string {
 }
 
 /** Each row's own total is formatted in that quote's own currency — never summed across rows (Section 14's own explicit invariant). */
-export function ClientQuotesTab({ clientId, quotes }: { clientId: string; quotes: ClientQuoteRow[] }) {
+export function ClientQuotesTab({
+  clientId,
+  quotes,
+  organizationTimezone,
+  now,
+}: {
+  clientId: string;
+  quotes: ClientQuoteRow[];
+  /** The owning organization's own persisted timezone — see QuoteLifecycleControls' own identical prop doc (F1.2C). Only wired into the status badge below; this tab's own "Issued" label and unpinned date formatting are a separate, out-of-scope correction (F1.2A/F1.2B). */
+  organizationTimezone: string | null;
+  /** One shared reference instant for every row's own status badge on this render (F1.2C pre-push hardening §3) — never a per-row independent `new Date()`. */
+  now: Date;
+}) {
   if (quotes.length === 0) {
     return (
       <EmptyState
@@ -59,7 +71,7 @@ export function ClientQuotesTab({ clientId, quotes }: { clientId: string; quotes
                   </Link>
                 </TableCell>
                 <TableCell>
-                  <QuoteStatusBadge quote={quote} />
+                  <QuoteStatusBadge quote={{ ...quote, organizationTimezone, now }} />
                 </TableCell>
                 <TableCell>{formatDate(quote.issueDate)}</TableCell>
                 <TableCell>{formatDate(quote.validUntil)}</TableCell>
@@ -82,7 +94,7 @@ export function ClientQuotesTab({ clientId, quotes }: { clientId: string; quotes
               }
               emphasis
             />
-            <RecordCardField label="Status" value={<QuoteStatusBadge quote={quote} />} />
+            <RecordCardField label="Status" value={<QuoteStatusBadge quote={{ ...quote, organizationTimezone, now }} />} />
             <RecordCardField label="Issued" value={formatDate(quote.issueDate)} />
             <RecordCardField label="Valid until" value={formatDate(quote.validUntil)} />
             <RecordCardField label="Total" value={formatCurrency(Number(quote.total), quote.currency)} />

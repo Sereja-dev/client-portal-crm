@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { resolveReportsCurrency, type ReportsCurrencySelection } from "@/lib/reports/currency";
 import { getOutstandingNow, getPaidInvoiceRows, summarizePaidRevenue } from "@/lib/reports/queries/financial";
 import { getReportsPeriodRange } from "@/lib/reports/period";
+import { organizationCalendarDate } from "@/lib/quotes/status";
+import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
 
 /**
  * Finance Overview V1 (read-only audit §N/§P, Sub-block A). The one query
@@ -79,14 +81,19 @@ async function getDraftInvoiceCount(organizationId: string): Promise<number> {
  * counts only while it is SENT, not archived, and not expired
  * (validUntil is either unset or still in the future). DRAFT/APPROVED/
  * DECLINED never qualify; neither does an expired or archived SENT Quote.
+ *
+ * F1.2C — `organizationToday` is the issuing organization's own current
+ * local calendar date (organizationCalendarDate()), not a raw instant:
+ * this keeps the boundary identical to isQuoteExpired()'s own
+ * organization-local, whole-day-inclusive rule.
  */
-async function getQuotesAwaitingApprovalCount(organizationId: string, now: Date): Promise<number> {
+async function getQuotesAwaitingApprovalCount(organizationId: string, organizationToday: Date): Promise<number> {
   return prisma.quote.count({
     where: {
       organizationId,
       status: "SENT",
       archivedAt: null,
-      OR: [{ validUntil: null }, { validUntil: { gte: now } }],
+      OR: [{ validUntil: null }, { validUntil: { gte: organizationToday } }],
     },
   });
 }
@@ -99,8 +106,9 @@ async function getQuotesAwaitingApprovalCount(organizationId: string, now: Date)
  * lifecycle.ts's own computePaidAtUpdate(), src/lib/quotes/status.ts's
  * own isQuoteExpired()): every date-sensitive boundary (Overdue's
  * `dueDate < now`, Paid-this-month's UTC month window, Quotes-awaiting-
- * approval's `validUntil >= now`) is exercised deterministically in
- * tests by passing a fixed `now`, never the wall clock.
+ * approval's `validUntil >= organizationToday`) is exercised
+ * deterministically in tests by passing a fixed `now`, never the wall
+ * clock.
  */
 export async function getFinanceOverview(
   organizationId: string,
@@ -110,12 +118,19 @@ export async function getFinanceOverview(
   const currency = await resolveReportsCurrency(organizationId, requestedCurrency);
   const selected = currency.selectedCurrency;
 
+  // F1.2C — resolved once, never per row; Invoice's own Overdue/Paid
+  // boundaries above are deliberately left untouched (raw `now`, this
+  // organization's real timestamps) — only the Quote predicate uses the
+  // organization-local calendar day.
+  const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
+  const organizationToday = organizationCalendarDate(now, organizationTimezone);
+
   const [outstanding, overdue, paidRows, draftInvoiceCount, quotesAwaitingApprovalCount] = await Promise.all([
     selected ? getOutstandingNow(organizationId, selected) : Promise.resolve(0),
     selected ? getOverdueNow(organizationId, selected, now) : Promise.resolve(0),
     selected ? getPaidInvoiceRows(organizationId, selected, getReportsPeriodRange("this_month", now)) : Promise.resolve([]),
     getDraftInvoiceCount(organizationId),
-    getQuotesAwaitingApprovalCount(organizationId, now),
+    getQuotesAwaitingApprovalCount(organizationId, organizationToday),
   ]);
 
   const { paidRevenue } = summarizePaidRevenue(paidRows);

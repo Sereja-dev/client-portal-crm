@@ -26,6 +26,8 @@ export function QuoteReadOnlyView({
   number,
   status,
   validUntil,
+  organizationTimezone,
+  now,
   convertedInvoiceId,
   target,
   title,
@@ -48,6 +50,20 @@ export function QuoteReadOnlyView({
   number: string;
   status: QuoteStatusInput["status"];
   validUntil: Date | null;
+  /** The owning organization's own persisted timezone — see QuoteLifecycleControls' own identical prop doc (F1.2C). */
+  organizationTimezone: string | null;
+  /**
+   * One shared reference instant for the status badge below, resolved
+   * server-side by the caller and passed down as a plain value (F1.2C
+   * pre-push hardening §3) — never left to default to a fresh,
+   * independently-evaluated `new Date()` inside isQuoteExpired. This
+   * matters even when this specific component has no "use client" of
+   * its own: a Client Component that imports and renders it directly
+   * (QuoteSentPanel) pulls it into that same client rendering graph,
+   * where an un-pinned `new Date()` would be a real hydration-mismatch
+   * (and cross-caller inconsistency) risk, not merely a theoretical one.
+   */
+  now: Date;
   convertedInvoiceId: string | null;
   target: QuoteTargetDisplayInput;
   title: string | null;
@@ -106,7 +122,7 @@ export function QuoteReadOnlyView({
             </p>
           )}
         </div>
-        <QuoteStatusBadge quote={{ status, validUntil, convertedInvoiceId }} />
+        <QuoteStatusBadge quote={{ status, validUntil, convertedInvoiceId, organizationTimezone, now }} />
       </div>
 
       {convertedInvoice && (
@@ -125,11 +141,24 @@ export function QuoteReadOnlyView({
         </div>
         <div>
           <dt className="text-text-muted">Issue date</dt>
-          <dd className="text-text-primary mt-0.5">{formatDateOnlyForDisplay(issueDate)}</dd>
+          {/* F1.2C pre-push hardening §3/§4 — locale pinned to "en-US",
+              the same "hydration correction" convention
+              QuoteForm/InvoiceForm's own live preview and
+              ContractListWithSelection already establish: this
+              component is reached through QuoteSentPanel's own Client
+              Component import graph (never only through a pure Server
+              Component tree), so it genuinely hydrates — an unpinned
+              `toLocaleDateString()` call defers to the runtime's own
+              ambient locale, which can differ between Node (SSR) and
+              the browser (hydration), producing a real text-content
+              hydration mismatch (confirmed: this exact page threw a
+              Minified React error #418 before this fix, caught by this
+              task's own strengthened hydration regression test). */}
+          <dd className="text-text-primary mt-0.5">{formatDateOnlyForDisplay(issueDate, "en-US")}</dd>
         </div>
         <div>
           <dt className="text-text-muted">Valid until</dt>
-          <dd className="text-text-primary mt-0.5">{validUntil ? formatDateOnlyForDisplay(validUntil) : "—"}</dd>
+          <dd className="text-text-primary mt-0.5">{validUntil ? formatDateOnlyForDisplay(validUntil, "en-US") : "—"}</dd>
         </div>
         {(recipientName || recipientEmail) && (
           <div>

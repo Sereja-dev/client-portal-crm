@@ -39,6 +39,8 @@ import {
 import { ColumnVisibilityProvider } from "@/components/list/column-visibility-context";
 import { ColumnVisibilityControl } from "@/components/list/column-visibility-control";
 import { QuoteDesktopTable, type QuoteTableRow } from "@/components/quotes/quote-desktop-table";
+import { organizationCalendarDate } from "@/lib/quotes/status";
+import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
 
 export const metadata: Metadata = {
   title: "Quotes — Aqenra",
@@ -75,7 +77,21 @@ export default async function QuotesPage({
   const resolvedSearchParams = await searchParams;
   const listParams = parseQuoteListParams(resolvedSearchParams);
 
-  const where = buildQuoteWhere(organizationId, listParams);
+  // F1.2C pre-push hardening §3 — resolved once per page load, including
+  // the reference instant itself (`now`), never per row: every Quote on
+  // this page belongs to this same organization, so the EXPIRED filter
+  // membership below and every row's own displayed status badge must
+  // agree on both the same organization timezone AND the same instant —
+  // a row's own QuoteStatusBadge independently calling `new Date()`
+  // (isQuoteExpired's own default when no `now` is passed) could
+  // otherwise disagree with the filter it was selected by, in the
+  // narrow case where this render straddles organization-local
+  // midnight.
+  const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
+  const now = new Date();
+  const organizationToday = organizationCalendarDate(now, organizationTimezone);
+
+  const where = buildQuoteWhere(organizationId, listParams, organizationToday);
   const orderBy = buildQuoteOrderBy(listParams);
 
   // A Quote target is Lead OR Client (§B) — creation only needs at least
@@ -155,7 +171,7 @@ export default async function QuotesPage({
         title: <TableCell>{quote.title ?? "—"}</TableCell>,
         status: (
           <TableCell>
-            <QuoteStatusBadge quote={quote} />
+            <QuoteStatusBadge quote={{ ...quote, organizationTimezone, now }} />
           </TableCell>
         ),
         total: (
@@ -366,7 +382,7 @@ export default async function QuotesPage({
                     }
                   />
                   {quote.title && <RecordCardField label="Title" value={quote.title} />}
-                  <RecordCardField label="Status" value={<QuoteStatusBadge quote={quote} />} />
+                  <RecordCardField label="Status" value={<QuoteStatusBadge quote={{ ...quote, organizationTimezone, now }} />} />
                   <RecordCardField
                     label="Total"
                     value={formatInvoiceCurrencyAmount(quote.total, quote.currency) ?? quote.total.toString()}

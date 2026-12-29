@@ -160,6 +160,55 @@ test.describe("Quotes list", () => {
       await dbQuery("invoice", "deleteMany", { where: { id: invoice.id } });
     }
   });
+
+  // F1.2C pre-push hardening §3 — the exact organization-local-calendar-
+  // day boundary is proven deterministically, with a fixed, injected
+  // clock, at the integration layer (test/integration/quotes/
+  // query.test.ts/send.test.ts/reopen.test.ts/portal-decision.test.ts).
+  // This E2E test cannot safely do the same: the real Next.js server
+  // runs in a separate process from this test (Playwright's own
+  // `page.clock` only overrides the BROWSER's clock, never the server's
+  // — see test/e2e/theme-resolver.spec.ts's own header comment for where
+  // that tool is correctly used instead), and there is no
+  // Production-accessible time-override mechanism to introduce. A
+  // literal "validUntil = today" fixture would instead carry a real,
+  // if narrow, risk of the test itself racing real UTC midnight. A few
+  // days out is a safe, reliable fixture that still proves the real
+  // rendered page correctly wires an active SENT quote's status through
+  // end to end, without re-attempting the exact-boundary proof here.
+  test("F1.2C — a SENT quote still within its own validity window shows Sent, not Expired, on the real rendered list", async ({
+    context,
+    baseURL,
+    page,
+  }) => {
+    await injectTestSession(context, { id: fixtures.owner.id, email: fixtures.owner.email }, baseURL!);
+    const suffix = `${fixtures.runId}-${Date.now()}`;
+    const nearTermValidUntil = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const boundary = await dbQuery<{ id: string; number: string }>("quote", "create", {
+      data: {
+        number: `E2E-Q-BOUNDARY-${suffix}`,
+        status: "SENT",
+        sentAt: new Date().toISOString(),
+        validUntil: `${nearTermValidUntil}T00:00:00.000Z`,
+        subtotal: "10.00",
+        discountAmount: "0.00",
+        taxAmount: "0.00",
+        total: "10.00",
+        organizationId: fixtures.orgA.id,
+        createdByUserId: fixtures.owner.id,
+        clientId: fixtures.clientA.id,
+      },
+    });
+
+    try {
+      await page.goto(`/quotes?q=${encodeURIComponent(suffix)}`);
+      const row = page.getByRole("row", { name: new RegExp(boundary.number) });
+      await expect(row.getByText("Sent", { exact: true })).toBeVisible();
+      await expect(row.getByText("Expired", { exact: true })).not.toBeVisible();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: boundary.id } });
+    }
+  });
 });
 
 test.describe("Create quote", () => {
@@ -341,6 +390,112 @@ test.describe("Edit / read-only branching and lifecycle", () => {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
     }
   });
+
+  // F1.2C pre-push hardening §4/§5 — QuoteLifecycleControls (the one
+  // "use client" surface whose Reopen button visibility depends on
+  // expiration) now takes `expired` as a plain, server-resolved boolean
+  // prop rather than recomputing isQuoteExpired() itself from a fresh
+  // client-side `new Date()`, and QuoteReadOnlyView/QuoteStatusBadge
+  // (reached through QuoteSentPanel's own Client Component import graph
+  // even though neither declares "use client" itself) now take an
+  // explicit, server-resolved `now` for the identical reason — removing
+  // the SSR/hydration-mismatch risk at its root rather than merely
+  // tolerating it.
+  //
+  // This strengthens the previous, narrower version of this test (which
+  // only checked /hydrat/i and button visibility — insufficient to catch
+  // a minified production hydration error, and no proof hydration had
+  // actually finished beyond SSR-visible text): it now also matches
+  // React's own minified hydration-mismatch codes (#418/#419/#425, each
+  // surfaced as a "Minified React error #NNN" console message linking to
+  // react.dev/errors/NNN — see https://react.dev/errors/418 and
+  // reactjs.org's own error-decoder convention), listens for uncaught
+  // `pageerror`s, exercises both a client-side navigation into the page
+  // (via a real Link click from the Quotes list, not only a fresh
+  // page.goto) and a full page.reload(), and proves hydration actually
+  // completed — not merely that SSR text happened to already match — by
+  // opening the Archive confirmation dialog (a real, non-mutating,
+  // React-state-driven interaction that only works once client handlers
+  // are attached) both before and after the reload, then dismissing it
+  // via Cancel without ever actually archiving the Quote. Run for both a
+  // still-valid SENT Quote and an expired SENT Quote, since those are
+  // the two states QuoteLifecycleControls/QuoteReadOnlyView render
+  // differently.
+  const HYDRATION_ISSUE_PATTERN = /hydrat|minified react error #41[89]\b|minified react error #425\b|react\.dev\/errors\/(418|419|425)\b|error-decoder\.html\?invariant=(418|419|425)\b/i;
+
+  for (const scenario of [
+    { label: "a still-valid SENT quote", validUntil: "2099-01-01T00:00:00.000Z", expectedBadge: "Sent", expectedButton: "Edit quote" },
+    { label: "an expired SENT quote", validUntil: "2020-01-01T00:00:00.000Z", expectedBadge: "Expired", expectedButton: "Reopen quote" },
+  ]) {
+    test(`F1.2C — ${scenario.label}: client-side navigation and full reload both hydrate cleanly, with status badge and actions agreeing throughout`, async ({ page }) => {
+      const quote = await seedQuote({ status: "SENT", sentAt: new Date().toISOString(), validUntil: scenario.validUntil });
+      const consoleErrors: string[] = [];
+      const pageErrors: string[] = [];
+      // Registered before any navigation, per this task's own explicit
+      // requirement — a listener attached after page.goto could miss an
+      // error raised during that very first load.
+      page.on("console", (msg) => {
+        if (msg.type() === "error") consoleErrors.push(msg.text());
+      });
+      page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+      function assertNoHydrationIssues() {
+        const hydrationIssues = consoleErrors.filter((text) => HYDRATION_ISSUE_PATTERN.test(text));
+        expect(hydrationIssues).toEqual([]);
+        expect(pageErrors).toEqual([]);
+      }
+
+      async function assertBadgeAndActionsAgree() {
+        await expect(page.getByText(scenario.expectedBadge, { exact: true }).first()).toBeVisible();
+        await expect(page.getByRole("button", { name: scenario.expectedButton, exact: true })).toBeVisible();
+      }
+
+      async function openAndCancelArchiveDialog() {
+        await page.getByRole("button", { name: "Archive", exact: true }).click();
+        await expect(page.getByText("Archived quotes are hidden from the default list.")).toBeVisible();
+        await page.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(page.getByText("Archived quotes are hidden from the default list.")).not.toBeVisible();
+      }
+
+      try {
+        // Client-side navigation: land on the list via a real document
+        // load, then reach the edit page through an actual Link click
+        // (a Next.js client-side transition), not a second page.goto.
+        await page.goto(`/quotes?q=${encodeURIComponent(quote.number)}`);
+        // The quote number itself is plain text on this list (quotes/
+        // page.tsx) — the real navigation is the row's own trailing
+        // "View"/"Edit" link; scoped to the desktop `row` role to avoid
+        // ambiguity with the simultaneously-rendered (CSS-hidden)
+        // mobile RecordCard duplicate, matching this file's own
+        // existing "7/8. status column..." test precedent.
+        await page.getByRole("row", { name: new RegExp(quote.number) }).getByRole("link", { name: "View" }).click();
+        await page.waitForURL(`**/quotes/${quote.id}/edit`);
+
+        await assertBadgeAndActionsAgree();
+        await openAndCancelArchiveDialog();
+        assertNoHydrationIssues();
+
+        // A full reload: a fresh SSR + hydration cycle from scratch,
+        // exercised identically to the initial client-side-navigated
+        // render above.
+        await page.reload();
+        await assertBadgeAndActionsAgree();
+        await openAndCancelArchiveDialog();
+        assertNoHydrationIssues();
+
+        // Quote is still exactly SENT — confirmed untouched by either
+        // (cancelled) Archive attempt.
+        const stored = await dbQuery<{ status: string; archivedAt: string | null }>("quote", "findUniqueOrThrow", {
+          where: { id: quote.id },
+          select: { status: true, archivedAt: true },
+        });
+        expect(stored.status).toBe("SENT");
+        expect(stored.archivedAt).toBeNull();
+      } finally {
+        await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+      }
+    });
+  }
 
   test("26/27/28. Archive hides a quote from the default list, and Unarchive restores it", async ({ page }) => {
     const quote = await seedQuote({});

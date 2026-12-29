@@ -36,6 +36,9 @@ export function QuoteSentPanel({
   companyDisplayName,
   quoteId,
   archivedAt,
+  organizationTimezone,
+  now,
+  expired,
 }: {
   readOnly: {
     number: string;
@@ -67,6 +70,21 @@ export function QuoteSentPanel({
   companyDisplayName?: string;
   quoteId: string;
   archivedAt: Date | null;
+  /**
+   * The owning organization's own persisted timezone, used only for
+   * QuoteReadOnlyView's own status badge. This panel is itself a Client
+   * Component, and QuoteReadOnlyView/QuoteStatusBadge — reached directly
+   * through THIS import, not via a Server Component's own children slot
+   * — participate in that same client rendering graph despite declaring
+   * no "use client" of their own (F1.2C pre-push hardening §3); `now`
+   * below is what keeps their status derivation pinned to the server's
+   * own resolved instant instead of a fresh client-side clock read.
+   */
+  organizationTimezone: string | null;
+  /** One shared reference instant for QuoteReadOnlyView's own status badge — see that component's own identical prop doc (F1.2C §3). */
+  now: Date;
+  /** Always `false` at the one call site that renders this panel (the edit page's own isSentLive branch, which only reaches here when the Quote is not yet expired) — passed down explicitly rather than recomputed here, per QuoteLifecycleControls' own identical prop doc (F1.2C §5). */
+  expired: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const editDialogRef = useRef<ConfirmDialogHandle>(null);
@@ -94,7 +112,7 @@ export function QuoteSentPanel({
 
   return (
     <div className="space-y-6">
-      <QuoteReadOnlyView status="SENT" convertedInvoice={null} {...readOnly} />
+      <QuoteReadOnlyView status="SENT" convertedInvoice={null} organizationTimezone={organizationTimezone} now={now} {...readOnly} />
       <div className="border-border-default flex flex-wrap items-center gap-3 border-t pt-6">
         <Button type="button" variant="secondary" onClick={() => editDialogRef.current?.open()}>
           Edit quote
@@ -102,7 +120,7 @@ export function QuoteSentPanel({
         <QuoteLifecycleControls
           quoteId={quoteId}
           status="SENT"
-          validUntil={readOnly.validUntil}
+          expired={expired}
           convertedInvoiceId={readOnly.convertedInvoiceId}
           archivedAt={archivedAt}
           clientId={null}
