@@ -18,10 +18,10 @@ describe("deriveQuoteStatusDisplay — precedence (§N)", () => {
     });
   });
 
-  it("2. SENT, not yet expired, renders as Sent", () => {
+  it("2. SENT, not yet expired, renders as Issued (F1.2D.2 — the persisted enum stays SENT, only the displayed label changed)", () => {
     expect(deriveQuoteStatusDisplay({ status: "SENT", validUntil: FUTURE, convertedInvoiceId: null })).toEqual({
       key: "SENT",
-      label: "Sent",
+      label: "Issued",
     });
   });
 
@@ -39,7 +39,7 @@ describe("deriveQuoteStatusDisplay — precedence (§N)", () => {
     });
   });
 
-  it("5. SENT with a past validUntil renders as the derived Expired state, not Sent", () => {
+  it("5. SENT with a past validUntil renders as the derived Expired state, not Issued", () => {
     expect(deriveQuoteStatusDisplay({ status: "SENT", validUntil: PAST, convertedInvoiceId: null })).toEqual({
       key: "EXPIRED",
       label: "Expired",
@@ -49,7 +49,7 @@ describe("deriveQuoteStatusDisplay — precedence (§N)", () => {
   it("SENT with validUntil null never renders as Expired (no expiry was ever set)", () => {
     expect(deriveQuoteStatusDisplay({ status: "SENT", validUntil: null, convertedInvoiceId: null })).toEqual({
       key: "SENT",
-      label: "Sent",
+      label: "Issued",
     });
   });
 
@@ -76,7 +76,7 @@ describe("deriveQuoteStatusDisplay — precedence (§N)", () => {
     });
   });
 
-  it("F1.2C — forwards organizationTimezone/now to isQuoteExpired: a SENT Quote still within its own validUntil day in Asia/Bangkok renders as Sent, not Expired", () => {
+  it("F1.2C — forwards organizationTimezone/now to isQuoteExpired: a SENT Quote still within its own validUntil day in Asia/Bangkok renders as Issued, not Expired", () => {
     const validUntil = new Date("2026-01-15T00:00:00.000Z");
     expect(
       deriveQuoteStatusDisplay({
@@ -86,7 +86,7 @@ describe("deriveQuoteStatusDisplay — precedence (§N)", () => {
         organizationTimezone: "Asia/Bangkok",
         now: new Date("2026-01-15T16:59:59.999Z"),
       }),
-    ).toEqual({ key: "SENT", label: "Sent" });
+    ).toEqual({ key: "SENT", label: "Issued" });
     expect(
       deriveQuoteStatusDisplay({
         status: "SENT",

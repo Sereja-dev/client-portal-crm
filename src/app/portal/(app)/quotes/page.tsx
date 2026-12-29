@@ -45,7 +45,7 @@ export default async function PortalQuotesPage() {
       </p>
 
       {quotes.length === 0 ? (
-        <EmptyState title="No quotes" description="Quotes will appear here once your team sends you one." />
+        <EmptyState title="No quotes" description="Quotes shared with you will appear here." />
       ) : (
         <Table>
           <TableHead>

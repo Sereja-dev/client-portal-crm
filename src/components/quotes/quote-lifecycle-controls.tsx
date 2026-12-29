@@ -29,8 +29,9 @@ const SECONDARY_LINK_CLASSES =
 /**
  * Quotes / Estimates Phase 3 (Staff UI) §H/§I/§J/§L — the lifecycle
  * action surface for an existing, non-DRAFT-form Quote (i.e. rendered
- * alongside QuoteReadOnlyView). "Mark as sent" (§H) is deliberately NOT
- * here — that transition only ever applies to a DRAFT Quote, which never
+ * alongside QuoteReadOnlyView). "Issue quote" (§H, formerly "Mark as
+ * sent" — F1.2D.2) is deliberately NOT here — that transition only ever
+ * applies to a DRAFT Quote, which never
  * reaches this component at all (a DRAFT Quote always shows the editable
  * QuoteForm instead); see QuoteSendControl, rendered by the edit page
  * directly alongside that still-live form, matching Invoice's own

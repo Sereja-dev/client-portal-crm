@@ -1,4 +1,4 @@
-import { formatStatusLabel } from "@/lib/format";
+import { formatQuoteStatusLabel } from "@/lib/quotes/status-label";
 import { isQuoteConverted, isQuoteExpired } from "@/lib/quotes/status";
 import type { QuoteStatusValue } from "@/lib/validation/quote";
 
@@ -69,5 +69,5 @@ export function deriveQuoteStatusDisplay(quote: QuoteStatusDisplayInput): { key:
   if (isQuoteExpired({ status: quote.status, validUntil: quote.validUntil, organizationTimezone: quote.organizationTimezone, now: quote.now })) {
     return { key: "EXPIRED", label: DERIVED_LABELS.EXPIRED };
   }
-  return { key: quote.status, label: formatStatusLabel(quote.status) };
+  return { key: quote.status, label: formatQuoteStatusLabel(quote.status) };
 }

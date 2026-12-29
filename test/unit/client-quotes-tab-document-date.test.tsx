@@ -148,14 +148,14 @@ describe("ClientQuotesTab — draft creation date vs. document issue date (F1.2A
     }
   });
 
-  it("SENT: both the desktop cell and the mobile field pair the label 'Issue date' with the actual issueDate, never createdAt, and the status badge remains 'Sent'", () => {
+  it("SENT: both the desktop cell and the mobile field pair the label 'Issue date' with the actual issueDate, never createdAt, and the status badge reads 'Issued' (F1.2D.2 — the persisted enum stays SENT, only the displayed label changed)", () => {
     const createdAt = new Date("2026-06-10T00:00:00.000Z");
     const issueDate = new Date("2026-08-21T00:00:00.000Z");
     const html = renderTab([quoteRow({ status: "SENT", createdAt, issueDate, validUntil: new Date("2099-01-01T00:00:00.000Z") })]);
     expect(html).toContain("Issue date");
     expect(html).toContain(docDate(issueDate));
     expect(html).not.toContain(createdDate(createdAt));
-    expect(html).toContain("Sent");
+    expect(html).toContain("Issued");
     expect(html).not.toContain(">Created<");
     expect(html.match(/Issue date/g)?.length).toBe(2);
   });
@@ -239,7 +239,7 @@ describe("ClientQuotesTab — archive visibility (F1.2 archive correction)", () 
   it("archived SENT, archived DECLINED, and an archived derived-EXPIRED quote each keep their own correct status badge alongside 'Archived'", () => {
     const archivedAt = new Date("2026-05-01T00:00:00.000Z");
     const cases: { status: ClientQuoteRow["status"]; validUntil: Date | null; badgeLabel: string }[] = [
-      { status: "SENT", validUntil: new Date("2099-01-01T00:00:00.000Z"), badgeLabel: "Sent" },
+      { status: "SENT", validUntil: new Date("2099-01-01T00:00:00.000Z"), badgeLabel: "Issued" },
       { status: "DECLINED", validUntil: null, badgeLabel: "Declined" },
       { status: "SENT", validUntil: new Date("2020-01-01T00:00:00.000Z"), badgeLabel: "Expired" },
     ];
@@ -278,7 +278,7 @@ describe("ClientQuotesTab — mixed-status list, scoped per row (F1.2A/B)", () =
   it("a mixed-status list renders each row's own correct date type and value independently, scoped to that row alone on both desktop and mobile", () => {
     const rows: { id: string; status: ClientQuoteRow["status"]; number: string; badgeLabel: string; createdAt: Date; issueDate: Date; validUntil: Date }[] = [
       { id: "a", status: "DRAFT", number: "Q-MIX-DRAFT", badgeLabel: "Draft", createdAt: new Date("2026-01-01T00:00:00.000Z"), issueDate: new Date("2026-05-01T00:00:00.000Z"), validUntil: new Date("2026-05-15T00:00:00.000Z") },
-      { id: "b", status: "SENT", number: "Q-MIX-SENT", badgeLabel: "Sent", createdAt: new Date("2026-02-02T00:00:00.000Z"), issueDate: new Date("2026-06-02T00:00:00.000Z"), validUntil: new Date("2099-06-16T00:00:00.000Z") },
+      { id: "b", status: "SENT", number: "Q-MIX-SENT", badgeLabel: "Issued", createdAt: new Date("2026-02-02T00:00:00.000Z"), issueDate: new Date("2026-06-02T00:00:00.000Z"), validUntil: new Date("2099-06-16T00:00:00.000Z") },
       { id: "c", status: "APPROVED", number: "Q-MIX-APPROVED", badgeLabel: "Approved", createdAt: new Date("2026-03-03T00:00:00.000Z"), issueDate: new Date("2026-07-03T00:00:00.000Z"), validUntil: new Date("2026-07-17T00:00:00.000Z") },
       { id: "d", status: "DECLINED", number: "Q-MIX-DECLINED", badgeLabel: "Declined", createdAt: new Date("2026-04-04T00:00:00.000Z"), issueDate: new Date("2026-08-04T00:00:00.000Z"), validUntil: new Date("2026-08-18T00:00:00.000Z") },
       { id: "e", status: "SENT", number: "Q-MIX-EXPIRED", badgeLabel: "Expired", createdAt: new Date("2026-05-05T00:00:00.000Z"), issueDate: new Date("2026-09-05T00:00:00.000Z"), validUntil: new Date("2020-09-19T00:00:00.000Z") },

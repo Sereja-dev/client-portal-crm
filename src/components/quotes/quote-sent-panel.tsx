@@ -22,7 +22,7 @@ import type { QuoteWritableInput } from "@/lib/validation/quote";
  * §F also requires SENT to stay directly editable, so an "Edit quote"
  * trigger is offered, gated behind an explicit confirmation that spells
  * out the real consequence (saving resets this Quote to Draft and clears
- * who it was sent to) BEFORE the form itself appears — never a silent
+ * the recorded recipient) BEFORE the form itself appears — never a silent
  * mode switch. Once confirmed, this swaps entirely to the same QuoteForm
  * DRAFT/edit uses; there is no partial/inline-editable read-only hybrid.
  */
@@ -93,7 +93,7 @@ export function QuoteSentPanel({
     return (
       <>
         <p className="border-warning bg-warning-subtle text-warning mb-6 rounded-md border px-4 py-3 text-sm">
-          Saving will move this quote back to Draft and clear the record of who it was sent to.
+          Saving will move this quote back to Draft and clear the recorded recipient.
         </p>
         <QuoteForm
           action={formAction}
@@ -129,8 +129,8 @@ export function QuoteSentPanel({
       </div>
       <ConfirmDialog
         ref={editDialogRef}
-        title="Edit sent quote"
-        description="This quote has already been sent. Saving changes will move it back to Draft and clear the record of who it was sent to — you'll need to mark it as sent again."
+        title="Edit issued quote"
+        description="This quote has already been issued. Saving changes will move it back to Draft and clear the recorded recipient — you'll need to issue it again."
         confirmLabel="Edit anyway"
         onConfirm={() => setEditing(true)}
       />

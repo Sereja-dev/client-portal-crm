@@ -8,8 +8,9 @@ import { selectSearchableOption } from "../support/select-searchable-option";
  * behaviors that genuinely need one: the list's status/derived-state
  * rendering, the target radio's mutual exclusivity, the create/edit form
  * flow, DRAFT/SENT/APPROVED/DECLINED/expired/converted branching on the
- * edit route, Mark as sent, Reopen, Archive/Unarchive, and the Convert to
- * Invoice dialog. Backend rules (target resolution, rate limits,
+ * edit route, Issue quote (F1.2D.2 — formerly "Mark as sent"), Reopen,
+ * Archive/Unarchive, and the Convert to Invoice dialog. Backend rules
+ * (target resolution, rate limits,
  * duplicate numbers, race-safe conversion) are already covered by
  * test/integration/quotes/*.test.ts and are not re-derived here — these
  * tests only prove the UI wires into that already-verified backend
@@ -76,7 +77,7 @@ test.describe("Quotes list", () => {
     await expect(page.getByText("No archived quotes")).not.toBeVisible();
   });
 
-  test("7/8. status column correctly shows Draft/Sent/Approved/Declined and the derived Expired/Converted states", async ({ context, baseURL, page }) => {
+  test("7/8. status column correctly shows Draft/Issued/Approved/Declined and the derived Expired/Converted states", async ({ context, baseURL, page }) => {
     await injectTestSession(context, { id: fixtures.owner.id, email: fixtures.owner.email }, baseURL!);
     const suffix = `${fixtures.runId}-${Date.now()}`;
     const draft = await dbQuery<{ id: string; number: string }>("quote", "create", {
@@ -176,7 +177,7 @@ test.describe("Quotes list", () => {
   // days out is a safe, reliable fixture that still proves the real
   // rendered page correctly wires an active SENT quote's status through
   // end to end, without re-attempting the exact-boundary proof here.
-  test("F1.2C — a SENT quote still within its own validity window shows Sent, not Expired, on the real rendered list", async ({
+  test("F1.2C/F1.2D.2 — a SENT quote still within its own validity window shows Issued, not Expired, on the real rendered list", async ({
     context,
     baseURL,
     page,
@@ -203,11 +204,31 @@ test.describe("Quotes list", () => {
     try {
       await page.goto(`/quotes?q=${encodeURIComponent(suffix)}`);
       const row = page.getByRole("row", { name: new RegExp(boundary.number) });
-      await expect(row.getByText("Sent", { exact: true })).toBeVisible();
+      await expect(row.getByText("Issued", { exact: true })).toBeVisible();
       await expect(row.getByText("Expired", { exact: true })).not.toBeVisible();
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: boundary.id } });
     }
+  });
+
+  test("F1.2D.2 — the status filter dropdown displays 'Issued' for the SENT option, while the underlying filter identifier and destination URL stay status=SENT", async ({
+    context,
+    baseURL,
+    page,
+  }) => {
+    await injectTestSession(context, { id: fixtures.owner.id, email: fixtures.owner.email }, baseURL!);
+    await page.goto("/quotes");
+
+    const statusFilter = page.getByLabel("Status", { exact: true });
+    await expect(statusFilter.getByRole("option", { name: "Issued", exact: true })).toHaveCount(1);
+    await expect(statusFilter.getByRole("option", { name: "Sent", exact: true })).toHaveCount(0);
+
+    await statusFilter.selectOption({ label: "Issued" });
+    await page.waitForURL(/status=SENT/);
+    // The filter re-renders with its own stored value, still the raw
+    // enum identifier — confirms the <option value="SENT"> itself was
+    // never renamed, only its displayed label.
+    await expect(statusFilter).toHaveValue("SENT");
   });
 });
 
@@ -305,25 +326,100 @@ test.describe("Edit / read-only branching and lifecycle", () => {
     });
   }
 
-  test("16/23/24. DRAFT is editable, Mark as sent transitions to SENT and the read-only view then shows the recipient snapshot, with no email-sent claim in the UI", async ({ page }) => {
+  test("16/23/24. DRAFT is editable, Issue quote transitions to SENT (displayed as Issued) and the read-only view then shows the recipient snapshot, with no email-sent claim in the UI (F1.2D.2)", async ({ page }) => {
     const quote = await seedQuote({});
     try {
       await page.goto(`/quotes/${quote.id}/edit`);
       await expect(page.getByRole("button", { name: "Save changes" })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Mark as sent" })).toBeVisible();
-      await expect(page.getByText(/this only updates the quote.s own status.*does not send an email/i)).toBeVisible();
+      await expect(page.getByRole("button", { name: "Issue quote" })).toBeVisible();
+      // The fixture Quote targets a Client (seedQuote's own default —
+      // confirmed below by fixtures.clientA.name being shown), so the
+      // Client-specific helper text applies (F1.2D.2 §5).
+      await expect(
+        page.getByText("Issuing this quote makes it available to clients who already have portal access. No email is sent."),
+      ).toBeVisible();
 
-      await page.getByRole("button", { name: "Mark as sent" }).click();
-      await expect(page.getByText("Quote marked as sent")).toBeVisible();
+      await page.getByRole("button", { name: "Issue quote" }).click();
+      await expect(page.getByText("Quote issued")).toBeVisible();
       // A live SENT quote's default presentation is read-only (§G),
       // showing the recipient snapshot — the fixture Client has a name.
-      await expect(page.getByText("Sent", { exact: true })).toBeVisible();
-      await expect(page.getByText("Sent to", { exact: true })).toBeVisible();
+      // The persisted status stays SENT; only the displayed label reads
+      // "Issued" (F1.2D.2).
+      await expect(page.getByText("Issued", { exact: true })).toBeVisible();
+      await expect(page.getByText("Sent", { exact: true })).not.toBeVisible();
+      await expect(page.getByText("Recipient", { exact: true })).toBeVisible();
+      await expect(page.getByText("Sent to", { exact: true })).not.toBeVisible();
       await expect(page.getByText(fixtures.clientA.name).first()).toBeVisible();
       await expect(page.getByRole("button", { name: "Save changes" })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Edit quote" })).toBeVisible();
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("F1.2D.2 — a SENT quote whose Lead recipient has no email still shows the Recipient name, with no email sub-line and no crash", async ({ page }) => {
+    // sendQuoteAction never requires a recipient email (existing,
+    // unchanged behavior) — recipientName still resolves from the
+    // Lead's own required `name` field even when email is null.
+    const lead = await dbQuery<{ id: string; name: string }>("lead", "create", {
+      data: { name: `E2E Quote No-Email Lead ${fixtures.runId}`, organizationId: fixtures.orgA.id },
+    });
+    const quote = await dbQuery<{ id: string }>("quote", "create", {
+      data: {
+        number: `E2E-Q-LEAD-NOEMAIL-${fixtures.runId}-${Date.now()}`,
+        status: "SENT",
+        sentAt: new Date().toISOString(),
+        validUntil: "2099-01-01T00:00:00.000Z",
+        recipientName: lead.name,
+        recipientEmail: null,
+        subtotal: "10.00",
+        discountAmount: "0.00",
+        taxAmount: "0.00",
+        total: "10.00",
+        organizationId: fixtures.orgA.id,
+        createdByUserId: fixtures.owner.id,
+        leadId: lead.id,
+      },
+    });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await expect(page.getByText("Recipient", { exact: true })).toBeVisible();
+      await expect(page.getByText(lead.name).first()).toBeVisible();
+      await expect(page.getByText("Sent to", { exact: true })).not.toBeVisible();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+      await dbQuery("lead", "deleteMany", { where: { id: lead.id } });
+    }
+  });
+
+  test("F1.2D.2 — a Lead-targeted DRAFT quote shows the Lead-specific Issue-quote helper text, not the Client-portal wording", async ({ page }) => {
+    const lead = await dbQuery<{ id: string }>("lead", "create", {
+      data: { name: `E2E Quote Issue Lead ${fixtures.runId}`, organizationId: fixtures.orgA.id },
+    });
+    const quote = await dbQuery<{ id: string; number: string }>("quote", "create", {
+      data: {
+        number: `E2E-Q-LEAD-ISSUE-${fixtures.runId}-${Date.now()}`,
+        status: "DRAFT",
+        subtotal: "10.00",
+        discountAmount: "0.00",
+        taxAmount: "0.00",
+        total: "10.00",
+        organizationId: fixtures.orgA.id,
+        createdByUserId: fixtures.owner.id,
+        leadId: lead.id,
+        items: { create: [{ description: "Seeded item", quantity: "1", unitPrice: "10.00", lineTotal: "10.00", position: 0 }] },
+      },
+    });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await expect(page.getByRole("button", { name: "Issue quote" })).toBeVisible();
+      await expect(
+        page.getByText("Issuing this quote does not send an email. Download the PDF to share it with your lead."),
+      ).toBeVisible();
+      await expect(page.getByText("portal access")).not.toBeVisible();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+      await dbQuery("lead", "deleteMany", { where: { id: lead.id } });
     }
   });
 
@@ -424,7 +520,7 @@ test.describe("Edit / read-only branching and lifecycle", () => {
   const HYDRATION_ISSUE_PATTERN = /hydrat|minified react error #41[89]\b|minified react error #425\b|react\.dev\/errors\/(418|419|425)\b|error-decoder\.html\?invariant=(418|419|425)\b/i;
 
   for (const scenario of [
-    { label: "a still-valid SENT quote", validUntil: "2099-01-01T00:00:00.000Z", expectedBadge: "Sent", expectedButton: "Edit quote" },
+    { label: "a still-valid SENT quote", validUntil: "2099-01-01T00:00:00.000Z", expectedBadge: "Issued", expectedButton: "Edit quote" },
     { label: "an expired SENT quote", validUntil: "2020-01-01T00:00:00.000Z", expectedBadge: "Expired", expectedButton: "Reopen quote" },
   ]) {
     test(`F1.2C — ${scenario.label}: client-side navigation and full reload both hydrate cleanly, with status badge and actions agreeing throughout`, async ({ page }) => {

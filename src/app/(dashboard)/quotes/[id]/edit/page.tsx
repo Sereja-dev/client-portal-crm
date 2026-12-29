@@ -180,7 +180,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
               pendingLabel="Saving…"
               successToast="Quote updated"
             />
-            <QuoteSendControl quoteId={quote.id} />
+            <QuoteSendControl quoteId={quote.id} recipientType={quote.clientId ? "CLIENT" : "LEAD"} />
             {/* §J — Archive/unarchive is available at any status, DRAFT
                 included; canReopen/canConvert both stay false here (a DRAFT
                 can never do either), so this renders only the Archive

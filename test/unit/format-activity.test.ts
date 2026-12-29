@@ -196,6 +196,19 @@ describe("formatActivity — STATUS_CHANGED across entity types", () => {
     expect(result.detailLines).toEqual(["Issued → Paid"]);
   });
 
+  it("F1.2D.2 — Quote STATUS_CHANGED renders SENT as Issued, mirroring Invoice's own identical convention, scoped only to the QUOTE entity type", () => {
+    const sent = activity("QUOTE", "STATUS_CHANGED", { from: "DRAFT", to: "SENT" });
+    expect(sent.detailLines).toEqual(["Draft → Issued"]);
+    const fromSent = activity("QUOTE", "STATUS_CHANGED", { from: "SENT", to: "APPROVED" });
+    expect(fromSent.detailLines).toEqual(["Issued → Approved"]);
+    // A different entityType's own identical from/to pair is unaffected —
+    // confirms the Quote override is scoped to QUOTE alone, not global
+    // (mirrors the code's own "CLIENT/PROJECT/TASK ... are unaffected"
+    // comment, checked directly here for CLIENT).
+    const unrelated = activity("CLIENT", "STATUS_CHANGED", { from: "SENT", to: "APPROVED" });
+    expect(unrelated.detailLines).toEqual(["Sent → Approved"]);
+  });
+
   it("Invoice UPDATED lists the new field-name labels for Slice 2b's fields, never a value", () => {
     const result = activity("INVOICE", "UPDATED", {
       invoiceNumber: "INV-1",
