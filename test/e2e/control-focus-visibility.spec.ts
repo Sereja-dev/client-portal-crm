@@ -140,6 +140,19 @@ test.describe("Form controls — resting border resolves to --border-form-contro
     // adoption must never alter.
     await expect(timezone).toHaveAttribute("role", "combobox");
 
+    // Flaky-test investigation (confirmed by direct code/DOM
+    // inspection) — for a fixture with no persisted timezone yet (this
+    // one), TimezoneSelect's own detection flow starts this control
+    // disabled and performs one intentional, one-time remount
+    // (key={resolveTimezoneSelectKey(...)}) the moment hydration
+    // settles, replacing the underlying <input> DOM node entirely.
+    // Reading computed style before that transition completes risks
+    // racing the remount — this waits for the control's own real,
+    // permanent disabled->enabled signal (it can never revert) rather
+    // than an arbitrary delay; the same Locator below still resolves
+    // whichever element is current in the DOM at that point.
+    await expect(timezone).toBeEnabled();
+
     const restingBorder = await timezone.evaluate((el) => getComputedStyle(el).borderColor);
     // Sky-Blue/Grayscale Theme Redesign V1 (correction pass) — the
     // approved Light --border-form-control value is now the true-neutral
