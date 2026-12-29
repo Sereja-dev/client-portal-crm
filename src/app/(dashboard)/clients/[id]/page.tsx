@@ -197,6 +197,11 @@ export default async function ClientProfilePage({
             clientId={client.id}
             quotes={await fetchClientQuotes(organizationId, client.id)}
             organizationTimezone={await resolveQuoteOrganizationTimezone(organizationId)}
+            // F1.2C pre-push hardening §3 — one shared reference instant
+            // for every row's own status badge on this render, never a
+            // per-row independent `new Date()` (isQuoteExpired's own
+            // default when no `now` is passed).
+            now={new Date()}
           />
         )}
 

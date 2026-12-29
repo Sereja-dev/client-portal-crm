@@ -31,6 +31,11 @@ export default async function PortalQuotesPage() {
     getPortalQuotes(clientId, organizationId),
     resolveQuoteOrganizationTimezone(organizationId),
   ]);
+  // F1.2C pre-push hardening §3 — one shared reference instant for every
+  // row's own status derivation on this render, never a per-row
+  // independent `new Date()` (deriveQuoteStatusDisplay/isQuoteExpired's
+  // own default when no `now` is passed).
+  const now = new Date();
 
   return (
     <div>
@@ -55,7 +60,7 @@ export default async function PortalQuotesPage() {
           </TableHead>
           <TableBody>
             {quotes.map((quote) => {
-              const { key, label } = deriveQuoteStatusDisplay({ ...quote, organizationTimezone });
+              const { key, label } = deriveQuoteStatusDisplay({ ...quote, organizationTimezone, now });
               return (
                 <TableRow key={quote.id}>
                   <TableCell emphasis>

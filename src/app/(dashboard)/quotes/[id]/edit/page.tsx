@@ -56,9 +56,26 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
   // once, unconditionally (every branch below needs `expired`, computed
   // right after this).
   const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
+  // F1.2C pre-push hardening §3 — one shared reference instant for this
+  // entire render: `expired` below, the branch selection it drives, and
+  // every downstream status-badge derivation
+  // (QuoteReadOnlyView/QuoteSentPanel/QuoteStatusBadge, all threaded
+  // `now` explicitly) must all agree with each other. This matters even
+  // more than usual here: QuoteSentPanel is a Client Component, and a
+  // Client Component's own import of QuoteReadOnlyView/QuoteStatusBadge
+  // (neither of which declares "use client" itself) does not make them
+  // run server-side merely by virtue of lacking that directive — a
+  // component reached through a Client Component's own import graph
+  // participates in client rendering too. Passing an explicit,
+  // server-resolved `now` (embedded in the RSC payload, identical for
+  // SSR and hydration) instead of letting isQuoteExpired/
+  // deriveQuoteStatusDisplay default to their own fresh `new Date()`
+  // removes that path's only remaining independent-clock-evaluation —
+  // and therefore hydration-mismatch — risk.
+  const now = new Date();
 
   const converted = isQuoteConverted({ convertedInvoiceId: quote.convertedInvoiceId });
-  const expired = isQuoteExpired({ status: quote.status, validUntil: quote.validUntil, organizationTimezone });
+  const expired = isQuoteExpired({ status: quote.status, validUntil: quote.validUntil, organizationTimezone, now });
 
   // §F/§G — three real branches, not two:
   //  - DRAFT: always directly editable, no gate.
@@ -213,6 +230,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
               quoteId={quote.id}
               archivedAt={quote.archivedAt}
               organizationTimezone={organizationTimezone}
+              now={now}
               expired={expired}
               companyDisplayName={companyDisplayName}
               readOnly={{
@@ -274,6 +292,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
           status={quote.status}
           validUntil={quote.validUntil}
           organizationTimezone={organizationTimezone}
+          now={now}
           convertedInvoiceId={quote.convertedInvoiceId}
           target={{ leadId: quote.leadId, clientId: quote.clientId, lead: quote.lead, client: quote.client }}
           title={quote.title}

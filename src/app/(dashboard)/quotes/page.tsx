@@ -77,11 +77,19 @@ export default async function QuotesPage({
   const resolvedSearchParams = await searchParams;
   const listParams = parseQuoteListParams(resolvedSearchParams);
 
-  // F1.2C — resolved once per page load (never per row): every Quote on
-  // this page belongs to this same organization, so they all share one
-  // EXPIRED boundary and one displayed status derivation.
+  // F1.2C pre-push hardening §3 — resolved once per page load, including
+  // the reference instant itself (`now`), never per row: every Quote on
+  // this page belongs to this same organization, so the EXPIRED filter
+  // membership below and every row's own displayed status badge must
+  // agree on both the same organization timezone AND the same instant —
+  // a row's own QuoteStatusBadge independently calling `new Date()`
+  // (isQuoteExpired's own default when no `now` is passed) could
+  // otherwise disagree with the filter it was selected by, in the
+  // narrow case where this render straddles organization-local
+  // midnight.
   const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
-  const organizationToday = organizationCalendarDate(new Date(), organizationTimezone);
+  const now = new Date();
+  const organizationToday = organizationCalendarDate(now, organizationTimezone);
 
   const where = buildQuoteWhere(organizationId, listParams, organizationToday);
   const orderBy = buildQuoteOrderBy(listParams);
@@ -163,7 +171,7 @@ export default async function QuotesPage({
         title: <TableCell>{quote.title ?? "—"}</TableCell>,
         status: (
           <TableCell>
-            <QuoteStatusBadge quote={{ ...quote, organizationTimezone }} />
+            <QuoteStatusBadge quote={{ ...quote, organizationTimezone, now }} />
           </TableCell>
         ),
         total: (
@@ -374,7 +382,7 @@ export default async function QuotesPage({
                     }
                   />
                   {quote.title && <RecordCardField label="Title" value={quote.title} />}
-                  <RecordCardField label="Status" value={<QuoteStatusBadge quote={{ ...quote, organizationTimezone }} />} />
+                  <RecordCardField label="Status" value={<QuoteStatusBadge quote={{ ...quote, organizationTimezone, now }} />} />
                   <RecordCardField
                     label="Total"
                     value={formatInvoiceCurrencyAmount(quote.total, quote.currency) ?? quote.total.toString()}

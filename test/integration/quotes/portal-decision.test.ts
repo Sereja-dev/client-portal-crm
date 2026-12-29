@@ -365,6 +365,43 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
     });
 
+    // F1.2C pre-push hardening §5 — the previous report overstated
+    // coverage by claiming Decline was directly tested across UTC,
+    // Asia/Bangkok, and America/Los_Angeles; the actual diff only ever
+    // exercised Decline's own exact boundary under UTC (the two tests
+    // immediately above) — Bangkok/Los_Angeles coverage existed only
+    // for Approve. This closes that gap with the identical,
+    // representative non-UTC boundary pair Approve's own loop already
+    // uses.
+    for (const { timeZone, country, label } of [
+      { timeZone: "Asia/Bangkok", country: "TH", label: "Asia/Bangkok" },
+      { timeZone: "America/Los_Angeles", country: "US", label: "America/Los_Angeles" },
+    ]) {
+      it(`F1.2C §5 — ${label}: a decline is accepted while still within its own local day, rejected the instant after`, async () => {
+        await prisma.organizationProfile.upsert({
+          where: { organizationId: fixtures.orgA.id },
+          create: { organizationId: fixtures.orgA.id, legalName: "Portal Decline TZ Test", country, currency: "USD", timezone: timeZone },
+          update: { timezone: timeZone },
+        });
+
+        try {
+          const stillValidQuote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-01-15T00:00:00.000Z") });
+          actAsPortal();
+          const stillValidReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T16:59:59.999Z") : new Date("2026-01-16T07:59:59.999Z");
+          const notYetExpired = await withFixedSystemTime(stillValidReference, () => declinePortalQuoteAction(stillValidQuote.id));
+          expect(notYetExpired).toEqual({ ok: true });
+          expect((await prisma.quote.findUniqueOrThrow({ where: { id: stillValidQuote.id } })).status).toBe("DECLINED");
+
+          const expiredQuote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-01-15T00:00:00.000Z") });
+          const expiredReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T17:00:00.000Z") : new Date("2026-01-16T08:00:00.000Z");
+          const nowExpired = await withFixedSystemTime(expiredReference, () => declinePortalQuoteAction(expiredQuote.id));
+          expect(nowExpired).toEqual({ ok: false, reason: "invalid_transition" });
+        } finally {
+          await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
+        }
+      });
+    }
+
     it("32. a foreign quote cannot be declined", async () => {
       const foreignQuote = await prisma.quote.create({
         data: {

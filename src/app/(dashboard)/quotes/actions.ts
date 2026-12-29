@@ -422,14 +422,18 @@ export async function sendQuoteAction(quoteId: string): Promise<SendQuoteResult>
     return { ok: false, reason: "rate_limited" };
   }
 
-  // F1.2C — this organization's own current local calendar day; a Quote
-  // may still be sent through the end of its own validUntil day (see
-  // isQuoteExpired's own identical boundary in src/lib/quotes/status.ts —
-  // this is the same rule, re-derived here only because "DRAFT with an
-  // already-past validUntil" is a send-time guard, not an expiry
-  // question isQuoteExpired itself ever answers for a DRAFT).
+  // F1.2C — this organization's own timezone; a single read, outside the
+  // transaction below (OrganizationProfile.timezone is never written by
+  // it) — see transitionPortalQuote's own identical comment. The
+  // CALENDAR DATE itself (pre-push hardening §2) is deliberately NOT
+  // computed here: doing so would capture "now" before the transaction
+  // even starts, and organization-local midnight could pass during
+  // transaction acquisition or the Quote fetch below, leaving a stale,
+  // too-lenient boundary in place for the actual guard. It is instead
+  // computed fresh, inside the transaction, immediately after retrieving
+  // `existing` — no extra query (organizationCalendarDate is a pure,
+  // in-memory calculation; only the timezone's own I/O stays outside).
   const organizationTimezone = await resolveQuoteOrganizationTimezone(organizationId);
-  const organizationToday = organizationCalendarDate(new Date(), organizationTimezone);
 
   const outcome = await prisma.$transaction(async (tx) => {
     const existing = await tx.quote.findFirst({
@@ -451,6 +455,16 @@ export async function sendQuoteAction(quoteId: string): Promise<SendQuoteResult>
     if (existing.status !== "DRAFT") {
       return "invalid_transition" as const;
     }
+    // F1.2C — this organization's own current local calendar day; a
+    // Quote may still be sent through the end of its own validUntil day
+    // (see isQuoteExpired's own identical boundary in
+    // src/lib/quotes/status.ts — this is the same rule, re-derived here
+    // only because "DRAFT with an already-past validUntil" is a
+    // send-time guard, not an expiry question isQuoteExpired itself ever
+    // answers for a DRAFT). Evaluated with a fresh `new Date()` at this
+    // exact point, immediately before the guard it feeds, never a value
+    // captured earlier.
+    const organizationToday = organizationCalendarDate(new Date(), organizationTimezone);
     if (isValidUntilPast(existing.validUntil, organizationToday)) {
       return "invalid_transition" as const;
     }

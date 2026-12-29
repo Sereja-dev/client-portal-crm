@@ -225,6 +225,50 @@ describe("sendQuoteAction", () => {
     expect(quote.status).toBe("DRAFT");
   });
 
+  // F1.2C pre-push hardening §2 — the reviewed diff resolved
+  // organizationToday BEFORE entering prisma.$transaction, so a stale
+  // value captured just before organization-local midnight could still
+  // be in effect when the actual guard ran inside the transaction,
+  // after the Quote's own retrieval — incorrectly authorizing a send
+  // that should by then be rejected. Fixed by computing
+  // organizationToday fresh, inside the transaction, immediately before
+  // the guard it feeds (see sendQuoteAction's own updated comment) — the
+  // only `new Date()` call left anywhere in this function that feeds
+  // this guard. This test proves the observable contract that fix
+  // guarantees: two back-to-back calls, with the clock advanced by
+  // exactly one day between them and no other state changed, see that
+  // advance immediately — nothing captured by the first call is cached
+  // or reused by (or carried into) the second. A genuine sub-call race
+  // specifically inside the `tx.quote.findFirst` await itself cannot be
+  // constructed deterministically from outside the action without
+  // either modifying the action to accept an injectable clock or
+  // introducing a real delay/contention mechanism — both out of this
+  // narrowly-scoped fix's bounds — so the fix's placement is verified by
+  // direct source inspection (reproduced in this task's own report)
+  // together with this cross-call-independence proof.
+  it("F1.2C §2 — the send guard's calendar day is re-evaluated fresh on every call, never cached or reused from an earlier call", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const first = await createQuoteAction(
+      baseInput({ clientId: fixtures.clientA.id, issueDate: "2026-06-15", validUntil: "2026-06-15" }),
+    );
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const second = await createQuoteAction(
+      baseInput({ clientId: fixtures.clientA.id, issueDate: "2026-06-15", validUntil: "2026-06-15" }),
+    );
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+
+    const firstResult = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => sendQuoteAction(first.quoteId));
+    expect(firstResult.ok).toBe(true);
+
+    // The very next call, one millisecond later by the clock alone — if
+    // organizationToday were somehow captured once and reused, this
+    // would incorrectly still see "today" as 2026-06-15 and allow it too.
+    const secondResult = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => sendQuoteAction(second.quoteId));
+    expect(secondResult.ok).toBe(false);
+  });
+
   // F1.2C §6 — the identical validUntil, the identical reference instant,
   // through the real action, under each organization's own persisted
   // timezone — never a shared ambient ("UTC ends up being whatever the
