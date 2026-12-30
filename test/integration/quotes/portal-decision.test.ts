@@ -69,7 +69,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date() });
       actAsPortal();
 
-      const result = await approvePortalQuoteAction(quote.id);
+      const result = await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(result).toEqual({ ok: true });
 
       const updated = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
@@ -86,7 +86,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       });
       actAsPortal();
 
-      await approvePortalQuoteAction(quote.id);
+      await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
 
       const updated = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
       expect(updated.clientId).toBe(fixtures.clientA.id);
@@ -101,11 +101,11 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date() });
       actAsPortal();
 
-      const first = await approvePortalQuoteAction(quote.id);
+      const first = await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(first).toEqual({ ok: true });
       const approvedAtAfterFirst = (await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).approvedAt;
 
-      const second = await approvePortalQuoteAction(quote.id);
+      const second = await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(second).toEqual({ ok: false, reason: "invalid_transition" });
 
       const finalRow = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
@@ -116,7 +116,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2020-01-01") });
       actAsPortal();
 
-      const result = await approvePortalQuoteAction(quote.id);
+      const result = await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
     });
@@ -125,7 +125,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
       actAsPortal();
 
-      const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => approvePortalQuoteAction(quote.id));
+      const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()));
       expect(result).toEqual({ ok: true });
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("APPROVED");
     });
@@ -134,7 +134,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
       actAsPortal();
 
-      const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => approvePortalQuoteAction(quote.id));
+      const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()));
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
     });
@@ -155,7 +155,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       // not-expired) at 23:59:59.999 on validUntil's own day — but the
       // actual submission below happens at the instant the organization's
       // calendar day turns over, which is what the server must honor.
-      const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => approvePortalQuoteAction(quote.id));
+      const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()));
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
     });
@@ -179,7 +179,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
           actAsPortal();
 
           const stillValidReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T16:59:59.999Z") : new Date("2026-01-16T07:59:59.999Z");
-          const notYetExpired = await withFixedSystemTime(stillValidReference, () => approvePortalQuoteAction(quote.id));
+          const notYetExpired = await withFixedSystemTime(stillValidReference, () => approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()));
           expect(notYetExpired).toEqual({ ok: true });
         } finally {
           await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
@@ -207,7 +207,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
           create: { organizationId: fixtures.orgA.id, legalName: "Portal TZ Change Test", country: "TH", currency: "USD", timezone: "Asia/Bangkok" },
           update: { timezone: "Asia/Bangkok" },
         });
-        const underBangkok = await withFixedSystemTime(reference, () => approvePortalQuoteAction(quote.id));
+        const underBangkok = await withFixedSystemTime(reference, () => approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()));
         expect(underBangkok).toEqual({ ok: false, reason: "invalid_transition" });
         expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
 
@@ -215,7 +215,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
         // Quote row itself (validUntil, status) is touched here.
         await prisma.organizationProfile.update({ where: { organizationId: fixtures.orgA.id }, data: { timezone: "America/Los_Angeles" } });
 
-        const underLosAngeles = await withFixedSystemTime(reference, () => approvePortalQuoteAction(quote.id));
+        const underLosAngeles = await withFixedSystemTime(reference, () => approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()));
         expect(underLosAngeles).toEqual({ ok: true });
         expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("APPROVED");
       } finally {
@@ -226,7 +226,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
     it("21. a DRAFT quote cannot be approved (invalid_transition — the action's own ownership scope already matched this Portal Client's own Quote; only its stored status disqualifies it, unlike a foreign Quote's ownership mismatch below, which is not_found)", async () => {
       const quote = await createQuote({ status: "DRAFT" });
       actAsPortal();
-      const result = await approvePortalQuoteAction(quote.id);
+      const result = await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("DRAFT");
     });
@@ -234,14 +234,14 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
     it("22. a DECLINED quote cannot be approved", async () => {
       const quote = await createQuote({ status: "DECLINED", declinedAt: new Date() });
       actAsPortal();
-      const result = await approvePortalQuoteAction(quote.id);
+      const result = await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
     });
 
     it("23. an APPROVED quote cannot be approved again via a fresh call", async () => {
       const quote = await createQuote({ status: "APPROVED", approvedAt: new Date() });
       actAsPortal();
-      const result = await approvePortalQuoteAction(quote.id);
+      const result = await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
     });
 
@@ -262,7 +262,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       const quote = await createQuote({ status: "APPROVED", approvedAt: new Date(), convertedInvoiceId: invoice.id });
       actAsPortal();
 
-      const result = await approvePortalQuoteAction(quote.id);
+      const result = await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
 
       await prisma.invoice.deleteMany({ where: { id: invoice.id } });
@@ -285,7 +285,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       });
       actAsPortal();
 
-      const result = await approvePortalQuoteAction(foreignQuote.id);
+      const result = await approvePortalQuoteAction(foreignQuote.id, foreignQuote.updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "not_found" });
 
       await prisma.quote.deleteMany({ where: { id: foreignQuote.id } });
@@ -298,7 +298,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date(), clientId: otherClient.id });
       actAsPortal();
 
-      const result = await approvePortalQuoteAction(quote.id);
+      const result = await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "not_found" });
 
       // Quote.clientId -> Client is Restrict — delete this test's own
@@ -314,7 +314,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date() });
       actAsPortal();
 
-      const result = await declinePortalQuoteAction(quote.id);
+      const result = await declinePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(result).toEqual({ ok: true });
 
       const updated = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
@@ -325,7 +325,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
     it("38. a declined quote is never auto-reopened, and its Client/target are untouched", async () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date() });
       actAsPortal();
-      await declinePortalQuoteAction(quote.id);
+      await declinePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
 
       const updated = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
       expect(updated.status).toBe("DECLINED"); // never silently back to DRAFT
@@ -335,24 +335,24 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
     it("30. a second decline on an already-DECLINED quote is blocked", async () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date() });
       actAsPortal();
-      const first = await declinePortalQuoteAction(quote.id);
+      const first = await declinePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(first).toEqual({ ok: true });
 
-      const second = await declinePortalQuoteAction(quote.id);
+      const second = await declinePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(second).toEqual({ ok: false, reason: "invalid_transition" });
     });
 
     it("31. an expired SENT quote cannot be declined", async () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2020-01-01") });
       actAsPortal();
-      const result = await declinePortalQuoteAction(quote.id);
+      const result = await declinePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
     });
 
     it("F1.2C — a SENT quote still within its own validUntil UTC calendar day can be declined through the Portal, right up to the final millisecond of that day", async () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
       actAsPortal();
-      const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => declinePortalQuoteAction(quote.id));
+      const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => declinePortalQuoteAction(quote.id, quote.updatedAt.toISOString()));
       expect(result).toEqual({ ok: true });
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("DECLINED");
     });
@@ -360,7 +360,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
     it("F1.2C — a decline is rejected at the exact first millisecond after validUntil's own UTC calendar day ends", async () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
       actAsPortal();
-      const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => declinePortalQuoteAction(quote.id));
+      const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => declinePortalQuoteAction(quote.id, quote.updatedAt.toISOString()));
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
     });
@@ -388,13 +388,17 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
           const stillValidQuote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-01-15T00:00:00.000Z") });
           actAsPortal();
           const stillValidReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T16:59:59.999Z") : new Date("2026-01-16T07:59:59.999Z");
-          const notYetExpired = await withFixedSystemTime(stillValidReference, () => declinePortalQuoteAction(stillValidQuote.id));
+          const notYetExpired = await withFixedSystemTime(stillValidReference, () =>
+            declinePortalQuoteAction(stillValidQuote.id, stillValidQuote.updatedAt.toISOString()),
+          );
           expect(notYetExpired).toEqual({ ok: true });
           expect((await prisma.quote.findUniqueOrThrow({ where: { id: stillValidQuote.id } })).status).toBe("DECLINED");
 
           const expiredQuote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-01-15T00:00:00.000Z") });
           const expiredReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T17:00:00.000Z") : new Date("2026-01-16T08:00:00.000Z");
-          const nowExpired = await withFixedSystemTime(expiredReference, () => declinePortalQuoteAction(expiredQuote.id));
+          const nowExpired = await withFixedSystemTime(expiredReference, () =>
+            declinePortalQuoteAction(expiredQuote.id, expiredQuote.updatedAt.toISOString()),
+          );
           expect(nowExpired).toEqual({ ok: false, reason: "invalid_transition" });
         } finally {
           await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
@@ -418,7 +422,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
         },
       });
       actAsPortal();
-      const result = await declinePortalQuoteAction(foreignQuote.id);
+      const result = await declinePortalQuoteAction(foreignQuote.id, foreignQuote.updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "not_found" });
       await prisma.quote.deleteMany({ where: { id: foreignQuote.id } });
     });
@@ -430,8 +434,8 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       actAsPortal();
 
       const [approveResult, declineResult] = await Promise.all([
-        approvePortalQuoteAction(quote.id),
-        declinePortalQuoteAction(quote.id),
+        approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()),
+        declinePortalQuoteAction(quote.id, quote.updatedAt.toISOString()),
       ]);
 
       const results = [approveResult, declineResult];
@@ -457,16 +461,45 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       actAsPortal();
 
       const results = await Promise.all([
-        approvePortalQuoteAction(quote.id),
-        approvePortalQuoteAction(quote.id),
-        approvePortalQuoteAction(quote.id),
-        approvePortalQuoteAction(quote.id),
-        approvePortalQuoteAction(quote.id),
+        approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()),
+        approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()),
+        approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()),
+        approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()),
+        approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString()),
       ]);
 
       expect(results.filter((r) => r.ok)).toHaveLength(1);
       const final = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
       expect(final.status).toBe("APPROVED");
+    });
+
+    it("F1.2D.2A — a stale decision against a Quote that was edited, returned to DRAFT, and subsequently re-issued is rejected: SENT status alone cannot distinguish two different issued revisions", async () => {
+      const quote = await createQuote({ status: "SENT", sentAt: new Date() });
+      const staleToken = quote.updatedAt.toISOString();
+      actAsPortal();
+
+      // A Staff member edits the Quote (updateQuoteAction's own SENT ->
+      // DRAFT reset) while the Portal client's page is still open,
+      // showing the OLD content. Simulated directly via Prisma, exactly
+      // like every other cross-surface lifecycle transition in this
+      // file — this suite has no Staff auth context of its own.
+      await prisma.quote.update({
+        where: { id: quote.id },
+        data: { status: "DRAFT", sentAt: null, recipientName: null, recipientEmail: null },
+      });
+      // Staff re-issues it (a genuinely new, distinct SENT revision).
+      await prisma.quote.update({ where: { id: quote.id }, data: { status: "SENT", sentAt: new Date() } });
+
+      // The Portal client, still on their original page, submits a
+      // decision bound to the FIRST SENT revision's own token — this
+      // must not silently apply to the second, different SENT revision
+      // merely because the stored status happens to read SENT again.
+      const result = await approvePortalQuoteAction(quote.id, staleToken);
+      expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+
+      const final = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
+      expect(final.status).toBe("SENT"); // unaffected by the stale decision
+      expect(final.approvedAt).toBeNull();
     });
   });
 
@@ -474,7 +507,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
     it("35/36. after Portal approve, the raw Quote row (the Staff page's own data source) shows APPROVED with clientId still present, eligible for Convert", async () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date() });
       actAsPortal();
-      await approvePortalQuoteAction(quote.id);
+      await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
 
       const staffView = await prisma.quote.findFirst({ where: { id: quote.id, organizationId: fixtures.orgA.id } });
       expect(staffView?.status).toBe("APPROVED");
@@ -485,7 +518,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
     it("37/38. after Portal decline, the raw Quote row shows DECLINED, eligible for Staff Reopen", async () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date() });
       actAsPortal();
-      await declinePortalQuoteAction(quote.id);
+      await declinePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
 
       const staffView = await prisma.quote.findFirst({ where: { id: quote.id, organizationId: fixtures.orgA.id } });
       expect(staffView?.status).toBe("DECLINED"); // Staff's own canReopen check requires exactly this
@@ -495,7 +528,7 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
     it("an Activity row is recorded for the decision, with a null actorId and the Portal user's own name in metadata", async () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date() });
       actAsPortal();
-      await approvePortalQuoteAction(quote.id);
+      await approvePortalQuoteAction(quote.id, quote.updatedAt.toISOString());
 
       const activity = await prisma.activity.findFirst({
         where: { entityType: "QUOTE", entityId: quote.id, action: "STATUS_CHANGED" },

@@ -1034,6 +1034,15 @@ export async function convertLeadToClientAction(
       // this lives inside the exact same one as the Lead/Client writes
       // above, so it rolls back together with everything else if
       // anything later in this transaction fails.
+      //
+      // F1.2D.2A (verified, no change needed) — this call's own `data`
+      // sets no `updatedAt` explicitly, so Prisma's `@updatedAt` stamps
+      // every affected Quote's `updatedAt` to "now" regardless; any
+      // `expectedUpdatedAt` revision token a Staff member was already
+      // holding for one of these Quotes is therefore invalidated by this
+      // reconciliation exactly like every other write in
+      // src/app/(dashboard)/quotes/actions.ts, with no code change
+      // required here to achieve that.
       await tx.quote.updateMany({
         where: { organizationId, leadId, clientId: null },
         data: { clientId: client.id },

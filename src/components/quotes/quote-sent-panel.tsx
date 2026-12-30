@@ -35,6 +35,7 @@ export function QuoteSentPanel({
   currencyOptions,
   companyDisplayName,
   quoteId,
+  expectedUpdatedAt,
   archivedAt,
   organizationTimezone,
   now,
@@ -69,6 +70,8 @@ export function QuoteSentPanel({
   /** Forms Improvement Slice B2 — threaded through to the QuoteForm this panel reveals once editing is confirmed; see QuoteForm's own identical prop doc. */
   companyDisplayName?: string;
   quoteId: string;
+  /** F1.2D.2A — this Quote's own `updatedAt` as the edit page rendered it, forwarded to this panel's own QuoteLifecycleControls (Reopen/Archive); `formAction` above is separately already bound with the same value by the page. */
+  expectedUpdatedAt: string;
   archivedAt: Date | null;
   /**
    * The owning organization's own persisted timezone, used only for
@@ -119,6 +122,7 @@ export function QuoteSentPanel({
         </Button>
         <QuoteLifecycleControls
           quoteId={quoteId}
+          expectedUpdatedAt={expectedUpdatedAt}
           status="SENT"
           expired={expired}
           convertedInvoiceId={readOnly.convertedInvoiceId}

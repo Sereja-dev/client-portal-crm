@@ -34,12 +34,14 @@ import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-time
  * exactly SENT, and not already expired (isQuoteExpired — the same
  * shared derivation Staff's own UI and this Portal's own list/detail
  * pages use, never re-derived inline). The final guarded `updateMany`
- * (`where: {..., status: "SENT"}`) is what makes this race-safe: a
- * concurrent approve/decline/second-approve/second-decline against the
- * same Quote can only ever have exactly one winner (`count === 1`); every
- * loser's `count` is 0 and maps to the same controlled
- * "invalid_transition" result, never a corrupted or double-applied
- * state.
+ * (`where: {..., status: "SENT", updatedAt: expectedDate}` — F1.2D.2A
+ * added the revision token alongside the pre-existing status check; see
+ * transitionPortalQuote's own doc comment below) is what makes this
+ * race-safe: a concurrent approve/decline/second-approve/second-decline
+ * against the same Quote can only ever have exactly one winner
+ * (`count === 1`); every loser's `count` is 0 and maps to the same
+ * controlled "invalid_transition" result, never a corrupted or
+ * double-applied state.
  */
 
 export type PortalQuoteDecisionResult =
@@ -48,10 +50,47 @@ export type PortalQuoteDecisionResult =
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: "invalid_transition" };
 
+function isCanonicalIso(raw: string): boolean {
+  const date = new Date(raw);
+  return !Number.isNaN(date.getTime()) && date.toISOString() === raw;
+}
+
+/**
+ * Strictly-monotonic replacement for Prisma's implicit `@updatedAt`
+ * stamp — mirrors src/app/(dashboard)/quotes/actions.ts's own identical
+ * `nextRevision()` (F1.2D.2A); duplicated locally rather than imported,
+ * matching this codebase's own established per-module small-helper
+ * convention (e.g. `isCanonicalIso` itself, already duplicated this way
+ * across several Invoice modules).
+ */
+function nextRevision(expectedDate: Date, now: Date = new Date()): Date {
+  return new Date(Math.max(now.getTime(), expectedDate.getTime() + 1));
+}
+
+/**
+ * `expectedUpdatedAt` (F1.2D.2A) — the exact ISO string of this Quote's
+ * own `updatedAt` as the Portal detail page last rendered it, required
+ * on every decision. Closes "a stale decision against a Quote that was
+ * edited, returned to DRAFT, and subsequently issued again": SENT alone
+ * cannot distinguish two different issued revisions of the same row,
+ * but `updatedAt` always changes across that round trip (the DRAFT->SENT
+ * reset inside updateQuoteAction, and sendQuoteAction's own re-issue,
+ * each bump it), so a decision bound to the OLD SENT revision's token
+ * can never accidentally land on the NEW one. A missing or malformed
+ * token fails safely, mapped to the same "invalid_transition" every
+ * other eligibility failure already uses here — never substituted with
+ * a freshly-read current revision.
+ */
 async function transitionPortalQuote(
   quoteId: string,
   to: "APPROVED" | "DECLINED",
+  expectedUpdatedAt: string,
 ): Promise<PortalQuoteDecisionResult> {
+  if (!isCanonicalIso(expectedUpdatedAt)) {
+    return { ok: false, reason: "invalid_transition" };
+  }
+  const expectedDate = new Date(expectedUpdatedAt);
+
   const { clientId, organizationId, portalUser } = await getCurrentPortalUser(`/portal/quotes/${quoteId}`);
 
   const limitCheck = checkRateLimit(PORTAL_QUOTE_DECISION_LIMIT, portalUser.id);
@@ -85,12 +124,15 @@ async function transitionPortalQuote(
       return "invalid_transition" as const;
     }
 
+    const decidedAt = new Date();
     const result = await tx.quote.updateMany({
-      where: { id: quoteId, clientId, organizationId, status: "SENT" },
-      data:
-        to === "APPROVED"
-          ? { status: "APPROVED", approvedAt: new Date(), declinedAt: null }
-          : { status: "DECLINED", declinedAt: new Date() },
+      where: { id: quoteId, clientId, organizationId, status: "SENT", archivedAt: null, updatedAt: expectedDate },
+      data: {
+        ...(to === "APPROVED"
+          ? { status: "APPROVED" as const, approvedAt: decidedAt, declinedAt: null }
+          : { status: "DECLINED" as const, declinedAt: decidedAt }),
+        updatedAt: nextRevision(expectedDate, decidedAt),
+      },
     });
     if (result.count === 0) {
       return "invalid_transition" as const;
@@ -130,10 +172,10 @@ async function transitionPortalQuote(
   return { ok: true };
 }
 
-export async function approvePortalQuoteAction(quoteId: string): Promise<PortalQuoteDecisionResult> {
-  return transitionPortalQuote(quoteId, "APPROVED");
+export async function approvePortalQuoteAction(quoteId: string, expectedUpdatedAt: string): Promise<PortalQuoteDecisionResult> {
+  return transitionPortalQuote(quoteId, "APPROVED", expectedUpdatedAt);
 }
 
-export async function declinePortalQuoteAction(quoteId: string): Promise<PortalQuoteDecisionResult> {
-  return transitionPortalQuote(quoteId, "DECLINED");
+export async function declinePortalQuoteAction(quoteId: string, expectedUpdatedAt: string): Promise<PortalQuoteDecisionResult> {
+  return transitionPortalQuote(quoteId, "DECLINED", expectedUpdatedAt);
 }

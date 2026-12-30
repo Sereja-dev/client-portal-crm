@@ -70,7 +70,10 @@ describe("Quote lifecycle actions — rate limiting", () => {
     if (!created.ok) return;
 
     mockedCheckRateLimit.mockReturnValue({ limited: true, message: RATE_LIMIT_MESSAGE });
-    const result = await updateQuoteAction(created.quoteId, baseInput({ clientId: fixtures.clientA.id }));
+    // Any syntactically-valid token works here — the rate-limit check
+    // runs before this action ever reads/compares it, so the specific
+    // value is irrelevant to what this test is proving.
+    const result = await updateQuoteAction(created.quoteId, new Date().toISOString(), baseInput({ clientId: fixtures.clientA.id }));
     expect(result).toEqual({ ok: false, reason: "rate_limited" });
     expect(mockedCheckRateLimit).toHaveBeenCalledWith(QUOTE_UPDATE_LIMIT, fixtures.owner.id);
   });
@@ -82,7 +85,7 @@ describe("Quote lifecycle actions — rate limiting", () => {
     if (!created.ok) return;
 
     mockedCheckRateLimit.mockReturnValue({ limited: true, message: RATE_LIMIT_MESSAGE });
-    const result = await sendQuoteAction(created.quoteId);
+    const result = await sendQuoteAction(created.quoteId, new Date().toISOString());
     expect(result).toEqual({ ok: false, reason: "rate_limited" });
     expect(mockedCheckRateLimit).toHaveBeenCalledWith(QUOTE_UPDATE_LIMIT, fixtures.owner.id);
   });
@@ -94,7 +97,7 @@ describe("Quote lifecycle actions — rate limiting", () => {
     if (!created.ok) return;
 
     mockedCheckRateLimit.mockReturnValue({ limited: true, message: RATE_LIMIT_MESSAGE });
-    const result = await reopenQuoteAction(created.quoteId);
+    const result = await reopenQuoteAction(created.quoteId, new Date().toISOString());
     expect(result).toEqual({ ok: false, reason: "rate_limited" });
     expect(mockedCheckRateLimit).toHaveBeenCalledWith(QUOTE_UPDATE_LIMIT, fixtures.owner.id);
   });
@@ -106,9 +109,9 @@ describe("Quote lifecycle actions — rate limiting", () => {
     if (!created.ok) return;
 
     mockedCheckRateLimit.mockReturnValue({ limited: true, message: RATE_LIMIT_MESSAGE });
-    const archiveResult = await archiveQuoteAction(created.quoteId);
+    const archiveResult = await archiveQuoteAction(created.quoteId, new Date().toISOString());
     expect(archiveResult).toEqual({ ok: false, reason: "rate_limited" });
-    const unarchiveResult = await unarchiveQuoteAction(created.quoteId);
+    const unarchiveResult = await unarchiveQuoteAction(created.quoteId, new Date().toISOString());
     expect(unarchiveResult).toEqual({ ok: false, reason: "rate_limited" });
     expect(mockedCheckRateLimit).toHaveBeenCalledWith(QUOTE_UPDATE_LIMIT, fixtures.owner.id);
   });
@@ -120,7 +123,7 @@ describe("Quote lifecycle actions — rate limiting", () => {
     if (!created.ok) return;
 
     mockedCheckRateLimit.mockReturnValue({ limited: true, message: RATE_LIMIT_MESSAGE });
-    const result = await convertQuoteToInvoiceAction(created.quoteId, "RL-CONVERT-1");
+    const result = await convertQuoteToInvoiceAction(created.quoteId, "RL-CONVERT-1", undefined, new Date().toISOString());
     expect(result).toEqual({ ok: false, reason: "rate_limited" });
     expect(mockedCheckRateLimit).toHaveBeenCalledWith(QUOTE_UPDATE_LIMIT, fixtures.owner.id);
   });

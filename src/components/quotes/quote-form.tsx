@@ -449,6 +449,17 @@ export function QuoteForm({
           showToast("This quote can no longer be edited in its current state. Refresh and try again.", "error");
           router.refresh();
           return;
+        case "conflict":
+          // F1.2D.2A — router.refresh() only re-fetches this Server
+          // Component's own props (a fresh `action` bound with the new
+          // expectedUpdatedAt, fresh defaultValues) — it does not reset
+          // this already-mounted component's own local field state, so
+          // the user's own unsaved edits stay exactly as typed; they
+          // must explicitly click Save again to retry against the
+          // current revision, never silently resubmitted here.
+          showToast("This quote has changed since you opened it. Review the latest version before continuing.", "error");
+          router.refresh();
+          return;
         default:
           showToast(GENERIC_ERROR, "error");
       }

@@ -36,11 +36,14 @@ export function PortalQuoteDecisionControls({
   quoteNumber,
   total,
   currency,
+  expectedUpdatedAt,
 }: {
   quoteId: string;
   quoteNumber: string;
   total: number;
   currency: string;
+  /** F1.2D.2A — this Quote's own `updatedAt` as the detail page rendered it; see transitionPortalQuote's own doc comment for the full revision-token mechanism this closes. */
+  expectedUpdatedAt: string;
 }) {
   const router = useRouter();
   const { showToast } = useToast();
@@ -64,7 +67,7 @@ export function PortalQuoteDecisionControls({
   function runApprove() {
     startTransition(async () => {
       try {
-        const result = await approvePortalQuoteAction(quoteId);
+        const result = await approvePortalQuoteAction(quoteId, expectedUpdatedAt);
         if (result.ok) {
           showToast("Quote approved");
           router.refresh();
@@ -89,7 +92,7 @@ export function PortalQuoteDecisionControls({
   function runDecline() {
     startTransition(async () => {
       try {
-        const result = await declinePortalQuoteAction(quoteId);
+        const result = await declinePortalQuoteAction(quoteId, expectedUpdatedAt);
         if (result.ok) {
           showToast("Quote declined");
           router.refresh();

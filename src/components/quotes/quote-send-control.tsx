@@ -29,11 +29,14 @@ const RATE_LIMIT_MESSAGE = "Too many requests. Please try again later.";
  */
 export function QuoteSendControl({
   quoteId,
+  expectedUpdatedAt,
   disabled = false,
   recipientType,
   onPendingChange,
 }: {
   quoteId: string;
+  /** F1.2D.2A — this Quote's own `updatedAt` as the edit page rendered it; see sendQuoteAction's own doc comment for the full revision-token mechanism this closes (stale issuance after a concurrent edit/archive/reopen). */
+  expectedUpdatedAt: string;
   disabled?: boolean;
   /**
    * F1.2D.2 follow-up — reports this control's own in-flight state up to
@@ -70,7 +73,7 @@ export function QuoteSendControl({
 
   function run() {
     startTransition(async () => {
-      const result = await sendQuoteAction(quoteId);
+      const result = await sendQuoteAction(quoteId, expectedUpdatedAt);
       if (result.ok) {
         showToast("Quote issued");
         router.refresh();

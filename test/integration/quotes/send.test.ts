@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
-import { createQuoteAction, sendQuoteAction } from "@/app/(dashboard)/quotes/actions";
+import { createQuoteAction, sendQuoteAction, updateQuoteAction } from "@/app/(dashboard)/quotes/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { actAs, resetAuthMock } from "../../support/auth-mock";
 
@@ -25,6 +25,12 @@ async function withFixedSystemTime<T>(instant: Date, run: () => Promise<T>): Pro
   } finally {
     vi.useRealTimers();
   }
+}
+
+/** F1.2D.2A — this Quote's own CURRENT `updatedAt`, as the required `expectedUpdatedAt` revision token every call below must now supply. */
+async function currentToken(quoteId: string): Promise<string> {
+  const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
+  return quote.updatedAt.toISOString();
 }
 
 /**
@@ -72,7 +78,7 @@ describe("sendQuoteAction", () => {
     if (!created.ok) return;
 
     const before = Date.now();
-    const result = await sendQuoteAction(created.quoteId);
+    const result = await sendQuoteAction(created.quoteId, await currentToken(created.quoteId));
     expect(result.ok).toBe(true);
 
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
@@ -101,7 +107,7 @@ describe("sendQuoteAction", () => {
       expect(created.ok).toBe(true);
       if (!created.ok) return;
 
-      const result = await sendQuoteAction(created.quoteId);
+      const result = await sendQuoteAction(created.quoteId, await currentToken(created.quoteId));
       expect(result.ok).toBe(true);
 
       const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
@@ -123,7 +129,7 @@ describe("sendQuoteAction", () => {
       expect(created.ok).toBe(true);
       if (!created.ok) return;
 
-      const result = await sendQuoteAction(created.quoteId);
+      const result = await sendQuoteAction(created.quoteId, await currentToken(created.quoteId));
       expect(result.ok).toBe(true);
 
       const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
@@ -150,11 +156,12 @@ describe("sendQuoteAction", () => {
       expect(created.ok).toBe(true);
       if (!created.ok) return;
 
-      // sendQuoteAction's own signature is (quoteId: string) — there is no
-      // parameter position for a recipient override at all, so this call
-      // (identical to every other call site) is the strongest possible
-      // proof: whatever it derives always comes from the live Client row.
-      await sendQuoteAction(created.quoteId);
+      // sendQuoteAction's own signature is (quoteId, expectedUpdatedAt) —
+      // there is no parameter position for a recipient override at all,
+      // so this call (identical to every other call site) is the
+      // strongest possible proof: whatever it derives always comes from
+      // the live Client row.
+      await sendQuoteAction(created.quoteId, await currentToken(created.quoteId));
       const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
       expect(quote.recipientEmail).toBe("real@example.com");
     } finally {
@@ -174,7 +181,7 @@ describe("sendQuoteAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
-    const result = await sendQuoteAction(created.quoteId);
+    const result = await sendQuoteAction(created.quoteId, await currentToken(created.quoteId));
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("invalid_transition");
@@ -189,7 +196,7 @@ describe("sendQuoteAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
-    const result = await sendQuoteAction(created.quoteId);
+    const result = await sendQuoteAction(created.quoteId, await currentToken(created.quoteId));
     expect(result.ok).toBe(true);
   });
 
@@ -201,7 +208,8 @@ describe("sendQuoteAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
-    const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => sendQuoteAction(created.quoteId));
+    const token = await currentToken(created.quoteId);
+    const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => sendQuoteAction(created.quoteId, token));
     expect(result.ok).toBe(true);
 
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
@@ -216,7 +224,8 @@ describe("sendQuoteAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
-    const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => sendQuoteAction(created.quoteId));
+    const token = await currentToken(created.quoteId);
+    const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => sendQuoteAction(created.quoteId, token));
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("invalid_transition");
@@ -259,13 +268,17 @@ describe("sendQuoteAction", () => {
     expect(second.ok).toBe(true);
     if (!second.ok) return;
 
-    const firstResult = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => sendQuoteAction(first.quoteId));
+    const firstToken = await currentToken(first.quoteId);
+    const firstResult = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => sendQuoteAction(first.quoteId, firstToken));
     expect(firstResult.ok).toBe(true);
 
     // The very next call, one millisecond later by the clock alone — if
     // organizationToday were somehow captured once and reused, this
     // would incorrectly still see "today" as 2026-06-15 and allow it too.
-    const secondResult = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => sendQuoteAction(second.quoteId));
+    // A separate Quote (`second`), so its own token is unaffected by the
+    // first call above.
+    const secondToken = await currentToken(second.quoteId);
+    const secondResult = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => sendQuoteAction(second.quoteId, secondToken));
     expect(secondResult.ok).toBe(false);
   });
 
@@ -297,7 +310,8 @@ describe("sendQuoteAction", () => {
         // confirmed (F1.2C unit tests) to still be within 2026-01-15 in
         // that organization's own zone.
         const stillValidReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T16:59:59.999Z") : new Date("2026-01-16T07:59:59.999Z");
-        const resultStillValid = await withFixedSystemTime(stillValidReference, () => sendQuoteAction(stillValid.quoteId));
+        const stillValidToken = await currentToken(stillValid.quoteId);
+        const resultStillValid = await withFixedSystemTime(stillValidReference, () => sendQuoteAction(stillValid.quoteId, stillValidToken));
         expect(resultStillValid.ok).toBe(true);
 
         const nowExpired = await createQuoteAction(
@@ -306,7 +320,8 @@ describe("sendQuoteAction", () => {
         expect(nowExpired.ok).toBe(true);
         if (!nowExpired.ok) return;
         const expiredReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T17:00:00.000Z") : new Date("2026-01-16T08:00:00.000Z");
-        const resultExpired = await withFixedSystemTime(expiredReference, () => sendQuoteAction(nowExpired.quoteId));
+        const nowExpiredToken = await currentToken(nowExpired.quoteId);
+        const resultExpired = await withFixedSystemTime(expiredReference, () => sendQuoteAction(nowExpired.quoteId, nowExpiredToken));
         expect(resultExpired.ok).toBe(false);
       } finally {
         await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
@@ -336,7 +351,8 @@ describe("sendQuoteAction", () => {
       expect(created.ok).toBe(true);
       if (!created.ok) return;
 
-      const result = await withFixedSystemTime(new Date("2026-03-09T06:59:59.999Z"), () => sendQuoteAction(created.quoteId));
+      const token = await currentToken(created.quoteId);
+      const result = await withFixedSystemTime(new Date("2026-03-09T06:59:59.999Z"), () => sendQuoteAction(created.quoteId, token));
       expect(result.ok).toBe(true);
     } finally {
       await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
@@ -348,10 +364,29 @@ describe("sendQuoteAction", () => {
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    const firstSend = await sendQuoteAction(created.quoteId);
+    const firstSend = await sendQuoteAction(created.quoteId, await currentToken(created.quoteId));
     expect(firstSend.ok).toBe(true);
 
-    const secondSend = await sendQuoteAction(created.quoteId);
+    // A fresh token, deliberately — this test proves the STATUS guard
+    // (already SENT, no longer DRAFT) rejects the second attempt, kept
+    // independent of the separate stale-token/F1.2D.2A conflict path.
+    const secondSend = await sendQuoteAction(created.quoteId, await currentToken(created.quoteId));
+    expect(secondSend.ok).toBe(false);
+    if (secondSend.ok) return;
+    expect(secondSend.reason).toBe("invalid_transition");
+  });
+
+  it("F1.2D.2A — a duplicate Issue attempt using the SAME stale token as the first (successful) Issue is also rejected, not merely the already-SENT status check above", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const staleToken = await currentToken(created.quoteId);
+    const firstSend = await sendQuoteAction(created.quoteId, staleToken);
+    expect(firstSend.ok).toBe(true);
+
+    const secondSend = await sendQuoteAction(created.quoteId, staleToken);
     expect(secondSend.ok).toBe(false);
     if (secondSend.ok) return;
     expect(secondSend.reason).toBe("invalid_transition");
@@ -362,12 +397,30 @@ describe("sendQuoteAction", () => {
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    await prisma.quote.update({ where: { id: created.quoteId }, data: { archivedAt: new Date() } });
+    const archived = await prisma.quote.update({ where: { id: created.quoteId }, data: { archivedAt: new Date() } });
 
-    const result = await sendQuoteAction(created.quoteId);
+    const result = await sendQuoteAction(created.quoteId, archived.updatedAt.toISOString());
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("invalid_transition");
+  });
+
+  it("F1.2D.2A — issuance is rejected after a stale-token archive race: an Issue click using the pre-archive token must not win against a concurrent Archive", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const preArchiveToken = await currentToken(created.quoteId);
+    await prisma.quote.update({ where: { id: created.quoteId }, data: { archivedAt: new Date() } });
+
+    const result = await sendQuoteAction(created.quoteId, preArchiveToken);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("invalid_transition");
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.status).toBe("DRAFT");
+    expect(quote.sentAt).toBeNull();
   });
 
   it("a not-found quoteId (foreign org) is rejected", async () => {
@@ -378,9 +431,38 @@ describe("sendQuoteAction", () => {
     resetAuthMock();
 
     actAs(fixtures.owner, fixtures.orgA.id);
-    const result = await sendQuoteAction(foreignCreated.quoteId);
+    const result = await sendQuoteAction(foreignCreated.quoteId, new Date().toISOString());
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("not_found");
+  });
+
+  it("F1.2D.2A — scenario D: issuance using a token made stale by an intervening real Save (updateQuoteAction, not a raw DB mutation) is rejected, never issuing content the user never reviewed", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    // The Issue button's own page load captures this token.
+    const staleToken = await currentToken(created.quoteId);
+
+    // A genuinely separate Save lands in between — through the real
+    // updateQuoteAction, not a raw DB mutation standing in for it —
+    // changing the amount the original page never saw.
+    const saveResult = await updateQuoteAction(
+      created.quoteId,
+      staleToken,
+      baseInput({ clientId: fixtures.clientA.id, items: [{ description: "Updated item", quantity: "1", unitPrice: "500.00" }] }),
+    );
+    expect(saveResult.ok).toBe(true);
+
+    const result = await sendQuoteAction(created.quoteId, staleToken);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("invalid_transition");
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.status).toBe("DRAFT"); // never issued behind the Save's own back
+    expect(quote.total.toString()).toBe("500");
   });
 });

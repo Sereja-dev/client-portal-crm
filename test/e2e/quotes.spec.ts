@@ -421,6 +421,53 @@ test.describe("Edit / read-only branching and lifecycle", () => {
     }
   });
 
+  test("F1.2D.2A — saving a DRAFT quote after it changed elsewhere (a concurrent edit bumped its revision) is rejected with a truthful conflict message, the unsaved edit stays visible, and the concurrent content is never overwritten", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      // This page's own bound Server Action now carries this exact,
+      // soon-to-be-stale revision token.
+
+      // A concurrent write lands on this same Quote — e.g. another
+      // employee's own save, or an archive — before this page's own
+      // Save is submitted. Driven directly against the database (never
+      // through this page's own session) to model a genuinely separate
+      // actor; bumps Quote.updatedAt via Prisma's own @updatedAt, the
+      // exact mechanism the real guard relies on.
+      await dbQuery("quote", "update", {
+        where: { id: quote.id },
+        data: { title: "Changed by someone else" },
+      });
+
+      const row1 = page.getByRole("group", { name: "Line item 1" });
+      await row1.getByLabel("Unit price").fill("99.00");
+      await page.getByRole("button", { name: "Save changes" }).click();
+
+      await expect(
+        page.getByText("This quote has changed since you opened it. Review the latest version before continuing."),
+      ).toBeVisible();
+      // Still on the edit page — never navigated away on a conflict.
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+      // The unsaved edit is still showing — router.refresh() re-fetches
+      // this Server Component's own props but never resets this already-
+      // mounted form's own local field state.
+      await expect(row1.getByLabel("Unit price")).toHaveValue("99.00");
+
+      // The concurrent write's own content is the one actually
+      // persisted — the conflicting Save was never applied.
+      const persisted = await dbQuery<{ title: string | null; total: string }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { title: true, total: true },
+      });
+      expect(persisted.title).toBe("Changed by someone else");
+      expect(persisted.total).toBe("10");
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
   test("F1.2D.2 follow-up — a failed save (duplicate quote number) leaves Issue quote disabled, never enabling issuance of the unsaved edit", async ({
     page,
   }) => {

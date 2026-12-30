@@ -64,13 +64,85 @@ import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-time
 
 /**
  * Thrown only when convertQuoteToInvoiceAction's own guarded
- * `convertedInvoiceId: null` Quote update matches zero rows — the
- * losing side of a genuine concurrent double-conversion race (a second
- * simultaneous call already won). Rolls the Invoice/InvoiceLineItem rows
- * this same attempt just created back with it. Never escapes this
+ * `convertedInvoiceId: null` Quote update matches zero rows AND a
+ * same-transaction re-read confirms convertedInvoiceId is now actually
+ * set — the losing side of a genuine concurrent double-conversion race (a
+ * second simultaneous call already won). Rolls the Invoice/InvoiceLineItem
+ * rows this same attempt just created back with it. Never escapes this
  * module — mapped to the public "already_converted" reason.
  */
 class QuoteConversionRaceError extends Error {}
+
+/**
+ * F1.2D.2A — thrown when convertQuoteToInvoiceAction's own guarded update
+ * matches zero rows for a reason OTHER than an actual conversion race
+ * (the re-read above found convertedInvoiceId still null) — i.e. the
+ * Quote's own revision, status, or archive state changed since the page
+ * that offered "Convert to invoice" was rendered (an edit, archive, or
+ * reopen landed in between). Distinguished from QuoteConversionRaceError
+ * so the two map to genuinely different, truthful public messages rather
+ * than both claiming "already converted" when that may not be what
+ * happened. Rolls back the same way. Never escapes this module — mapped
+ * to the public "invalid_transition" reason.
+ */
+class QuoteStaleVersionError extends Error {}
+
+/**
+ * F1.2D.2A — Quote lifecycle concurrency and server-side data-integrity
+ * remediation. Every mutation below that can act on an EXISTING Quote
+ * (never createQuoteAction, which only ever inserts a brand-new row) now
+ * requires an `expectedUpdatedAt` — the exact ISO string of
+ * Quote.updatedAt as the calling page/component last observed it, bound
+ * into the Server Action at render time (or passed explicitly by a
+ * Client Component that already holds it), never re-derived from a
+ * fresh read performed inside the action itself. This follows
+ * src/lib/invoices/pdf/issue-invoice.ts's own already-shipped
+ * expectedUpdatedAt/isCanonicalIso/nextUpdatedAt pattern exactly — see
+ * that module's header comment for the full mechanism — because
+ * Quote.updatedAt is schema-identical to Invoice.updatedAt (both
+ * `TIMESTAMP(3)`, i.e. millisecond precision, confirmed directly against
+ * this project's own migration SQL rather than assumed) and Prisma's
+ * `@updatedAt` already stamps it on every write this module makes,
+ * including ones that touch no other column (e.g. archive).
+ *
+ * The guard that actually matters in every case below is the FINAL,
+ * single-statement `updateMany`'s own WHERE clause, never the earlier
+ * `existing`-read inside the same transaction: under Postgres READ
+ * COMMITTED (this project's — and Prisma's default) isolation, two
+ * statements in one transaction are not guaranteed to see the same
+ * snapshot if a concurrent transaction commits in between, so the early
+ * read is only ever a fast-fail/UX/Activity-diff convenience, never the
+ * real protection. Whenever the guarded `updateMany` actually matches a
+ * row (`count === 1`), that alone proves `updatedAt` was still exactly
+ * `expectedDate` at the instant of that UPDATE — which, since every
+ * write path here bumps `updatedAt`, also proves nothing else committed
+ * against this row between the caller's own page render and that UPDATE,
+ * which in turn means the earlier same-transaction `existing` read (used
+ * for `wasSent`/eligibility/Activity-diff decisions) was necessarily
+ * reading that exact same, still-current state. A missing, malformed, or
+ * stale token is rejected before ever reaching a write — this module
+ * never substitutes the row's own current `updatedAt` for one that
+ * wasn't supplied.
+ */
+function isCanonicalIso(raw: string): boolean {
+  const date = new Date(raw);
+  return !Number.isNaN(date.getTime()) && date.toISOString() === raw;
+}
+
+/**
+ * Strictly-monotonic replacement for Prisma's implicit `@updatedAt`
+ * stamp — see issue-invoice.ts's own identical `nextUpdatedAt` doc
+ * comment for why a bare `new Date()` is not safe on its own (millisecond
+ * granularity; two writes completing within the same millisecond, or a
+ * clock that hasn't advanced, could otherwise leave `updatedAt`
+ * unchanged relative to `expectedDate`). Taking the max of the real
+ * current time and `expectedDate + 1ms` guarantees the new value is
+ * always strictly greater than the token this write was guarded against,
+ * regardless of wall-clock behavior.
+ */
+function nextRevision(expectedDate: Date, now: Date = new Date()): Date {
+  return new Date(Math.max(now.getTime(), expectedDate.getTime() + 1));
+}
 
 // ---------------------------------------------------------------------------
 // Create
@@ -189,6 +261,18 @@ export type UpdateQuoteResult =
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: "invalid_target" }
   | { ok: false; reason: "immutable" }
+  /**
+   * F1.2D.2A — the guarded final write matched zero rows for a reason
+   * OTHER than the Quote being genuinely missing: its `updatedAt` no
+   * longer equals the caller's `expectedUpdatedAt` (edited, issued,
+   * archived, reopened, or approved/declined elsewhere since this page
+   * was rendered), or a missing/malformed token was supplied. Distinct
+   * from "not_found" (which stays reserved for the earlier, separate
+   * `!existing` case) and from "immutable" (a STATUS the early read
+   * already recognized as non-editable) — this is specifically "this
+   * exact revision is no longer the current one."
+   */
+  | { ok: false; reason: "conflict" }
   | { ok: false; reason: "duplicate_quote_number" };
 
 /**
@@ -213,9 +297,27 @@ export type UpdateQuoteResult =
  * QuoteItems, recreate normalized items with server-assigned contiguous
  * positions) — the safest MVP approach, matching this phase's own
  * explicit instruction; totals are always recalculated from the fresh
- * input, never merged with the prior persisted values.
+ * input, never merged with the prior persisted values. The destructive
+ * delete only ever runs AFTER the guarded Quote `updateMany` below has
+ * already matched exactly one row (F1.2D.2A correction — see that
+ * updateMany's own comment: the delete used to run first, which meant a
+ * revision conflict committed a wiped-out QuoteItem table alongside an
+ * otherwise-untouched Quote row, since returning a plain value from
+ * inside `prisma.$transaction` commits rather than rolling back).
+ *
+ * `expectedUpdatedAt` — see this module's own header comment for the
+ * full revision-token mechanism (F1.2D.2A).
  */
-export async function updateQuoteAction(quoteId: string, input: QuoteWritableInput): Promise<UpdateQuoteResult> {
+export async function updateQuoteAction(
+  quoteId: string,
+  expectedUpdatedAt: string,
+  input: QuoteWritableInput,
+): Promise<UpdateQuoteResult> {
+  if (!isCanonicalIso(expectedUpdatedAt)) {
+    return { ok: false, reason: "conflict" };
+  }
+  const expectedDate = new Date(expectedUpdatedAt);
+
   const { values, fieldErrors, itemErrors } = parseQuoteInput(input);
   if (hasQuoteFormErrors(fieldErrors, itemErrors) || !values.target) {
     return { ok: false, reason: "validation", fieldErrors, itemErrors };
@@ -293,14 +395,30 @@ export async function updateQuoteAction(quoteId: string, input: QuoteWritableInp
         items: calc.lineItems.map((i) => ({ description: i.description, quantity: i.quantity, unitPrice: i.unitPrice })),
       };
       const changedFields = diffQuoteFields(beforeSnapshot, afterSnapshot);
+      const nextUpdatedAt = nextRevision(expectedDate);
 
-      // Replace-all: delete existing QuoteItems, recreate below with
-      // fresh, contiguous, server-assigned positions — never trusted from
-      // caller input.
-      await tx.quoteItem.deleteMany({ where: { quoteId } });
-
+      // F1.2D.2A — the real, atomic guard: `updatedAt: expectedDate` is
+      // what makes this safe against a stale browser tab, a concurrent
+      // Save, a concurrent Issue, a concurrent Portal approval/decline,
+      // a concurrent Archive, or a concurrent Reopen — every one of
+      // those writes this same row and therefore moves its `updatedAt`
+      // away from `expectedDate` (see this module's own header comment
+      // for the full argument). `status`/`convertedInvoiceId` are
+      // included too, defensively, mirroring updateInvoiceAction's own
+      // identical precedent, even though a mismatch on either already
+      // implies `updatedAt` itself changed. This statement must run, and
+      // its `count` must be checked, BEFORE any QuoteItem is touched —
+      // a zero count here must leave every persisted QuoteItem exactly
+      // as it was (F1.2D.2A correction; see this function's own header
+      // comment for the bug this closes).
       const result = await tx.quote.updateMany({
-        where: { id: quoteId, organizationId },
+        where: {
+          id: quoteId,
+          organizationId,
+          status: { in: ["DRAFT", "SENT"] },
+          convertedInvoiceId: null,
+          updatedAt: expectedDate,
+        },
         data: {
           number: values.number,
           title: values.title,
@@ -318,13 +436,20 @@ export async function updateQuoteAction(quoteId: string, input: QuoteWritableInp
           taxLabel: values.taxLabel,
           currency: values.currency,
           notes: values.notes,
+          updatedAt: nextUpdatedAt,
           ...(wasSent ? { status: "DRAFT" as const, sentAt: null, recipientName: null, recipientEmail: null } : {}),
         },
       });
 
       if (result.count === 0) {
-        return "not_found" as const;
+        return "conflict" as const;
       }
+
+      // Replace-all: delete existing QuoteItems, recreate below with
+      // fresh, contiguous, server-assigned positions — never trusted from
+      // caller input. Only reachable now once the guarded update above
+      // has already matched exactly one row.
+      await tx.quoteItem.deleteMany({ where: { quoteId } });
 
       await tx.quoteItem.createMany({
         data: calc.lineItems.map((item, index) => ({
@@ -374,6 +499,7 @@ export async function updateQuoteAction(quoteId: string, input: QuoteWritableInp
     if (outcome === "not_found") return { ok: false, reason: "not_found" };
     if (outcome === "immutable") return { ok: false, reason: "immutable" };
     if (outcome === "invalid_target") return { ok: false, reason: "invalid_target" };
+    if (outcome === "conflict") return { ok: false, reason: "conflict" };
 
     revalidatePath("/quotes");
     return { ok: true };
@@ -413,8 +539,21 @@ export type SendQuoteResult =
  * mirroring that same separation is the correct, minimal choice — a
  * later phase's own dedicated send-email action is exactly where an
  * email requirement belongs, not here.
+ *
+ * `expectedUpdatedAt` (F1.2D.2A) — see this module's own header comment
+ * for the full revision-token mechanism. Closes the "stale issuance"
+ * gap: issuing a Quote whose on-screen content no longer matches what's
+ * persisted (because another employee edited it, archived it, or it was
+ * reopened, all while it stayed DRAFT) now fails this same guard,
+ * exactly like every other concurrent-edit case, rather than silently
+ * sending whatever happens to be currently in the database.
  */
-export async function sendQuoteAction(quoteId: string): Promise<SendQuoteResult> {
+export async function sendQuoteAction(quoteId: string, expectedUpdatedAt: string): Promise<SendQuoteResult> {
+  if (!isCanonicalIso(expectedUpdatedAt)) {
+    return { ok: false, reason: "invalid_transition" };
+  }
+  const expectedDate = new Date(expectedUpdatedAt);
+
   const { user, organizationId } = await getCurrentUserOrganization();
 
   const limitCheck = checkRateLimit(QUOTE_UPDATE_LIMIT, user.id);
@@ -475,14 +614,27 @@ export async function sendQuoteAction(quoteId: string): Promise<SendQuoteResult>
     // identity; see src/lib/quotes/target.ts's own doc comment).
     const recipientName = existing.client?.name ?? existing.lead?.name ?? null;
     const recipientEmail = existing.client?.email ?? existing.lead?.email ?? null;
+    const sentAt = new Date();
 
+    // F1.2D.2A — `updatedAt: expectedDate` is the real guard (see this
+    // module's own header comment); `archivedAt`/`convertedInvoiceId`
+    // are included too, defensively, even though either changing would
+    // already have moved `updatedAt` away from `expectedDate`. Residual,
+    // explicitly accepted limitation (F1.2D.2A §4): `recipientName`/
+    // `recipientEmail` are resolved from the Client/Lead's CURRENT name/
+    // email above, inside this same transaction — an edit to the
+    // Client/Lead record itself never bumps Quote.updatedAt, so it can
+    // never invalidate this token, and deliberately so: the recipient
+    // snapshot is meant to reflect the most current contact details at
+    // the moment of issuance, not a value frozen at page-render time.
     const result = await tx.quote.updateMany({
-      where: { id: quoteId, organizationId, status: "DRAFT" },
+      where: { id: quoteId, organizationId, status: "DRAFT", archivedAt: null, convertedInvoiceId: null, updatedAt: expectedDate },
       data: {
         status: "SENT",
-        sentAt: new Date(),
+        sentAt,
         recipientName,
         recipientEmail,
+        updatedAt: nextRevision(expectedDate, sentAt),
       },
     });
     if (result.count === 0) {
@@ -527,12 +679,22 @@ export type ReopenQuoteResult =
  * overlapping "reopen" path for the same state would just be a redundant
  * way to reach the identical result. APPROVED can never reopen (a
  * genuinely terminal, accepted outcome). A converted Quote can never
- * reopen either, regardless of its own stored status. Never creates a
- * version/revision — this is a plain in-place lifecycle reset, exactly
- * like moveLeadStageAction's own "reactivation" (no separate reactivate
- * data model exists for Leads either).
+ * reopen either, regardless of its own stored status. Creates no new
+ * version/revision row of its own — this remains a plain in-place
+ * lifecycle reset, exactly like moveLeadStageAction's own "reactivation"
+ * (no separate reactivate data model exists for Leads either) — but, as
+ * of F1.2D.2A, still participates in the shared Quote.updatedAt
+ * revision-token mechanism (this module's own header comment) like
+ * every other mutation here, closing the duplicate-Reopen race: two
+ * simultaneous Reopen clicks against the same stale page can no longer
+ * both succeed and both write a STATUS_CHANGED Activity row.
  */
-export async function reopenQuoteAction(quoteId: string): Promise<ReopenQuoteResult> {
+export async function reopenQuoteAction(quoteId: string, expectedUpdatedAt: string): Promise<ReopenQuoteResult> {
+  if (!isCanonicalIso(expectedUpdatedAt)) {
+    return { ok: false, reason: "invalid_transition" };
+  }
+  const expectedDate = new Date(expectedUpdatedAt);
+
   const { user, organizationId } = await getCurrentUserOrganization();
 
   const limitCheck = checkRateLimit(QUOTE_UPDATE_LIMIT, user.id);
@@ -565,14 +727,26 @@ export async function reopenQuoteAction(quoteId: string): Promise<ReopenQuoteRes
 
     const fromStatus = existing.status;
 
+    // F1.2D.2A — `updatedAt: expectedDate` closes the duplicate-Reopen
+    // race (see this function's own header comment); `status: { in:
+    // [...] }` is included defensively, mirroring every other guard in
+    // this module, even though a status change away from either eligible
+    // value would already have moved `updatedAt` off `expectedDate` too.
     const result = await tx.quote.updateMany({
-      where: { id: quoteId, organizationId, convertedInvoiceId: null },
+      where: {
+        id: quoteId,
+        organizationId,
+        convertedInvoiceId: null,
+        status: { in: ["DECLINED", "SENT"] },
+        updatedAt: expectedDate,
+      },
       data: {
         status: "DRAFT",
         sentAt: null,
         recipientName: null,
         recipientEmail: null,
         declinedAt: null,
+        updatedAt: nextRevision(expectedDate),
       },
     });
     if (result.count === 0) {
@@ -606,7 +780,16 @@ export async function reopenQuoteAction(quoteId: string): Promise<ReopenQuoteRes
 export type ArchiveQuoteResult =
   | { ok: true }
   | { ok: false; reason: "rate_limited" }
-  | { ok: false; reason: "not_found" };
+  | { ok: false; reason: "not_found" }
+  /**
+   * F1.2D.2A — a missing/malformed token, or a guarded write that
+   * matched zero rows because this Quote's `updatedAt` no longer equals
+   * `expectedUpdatedAt` (it changed elsewhere since the page that offered
+   * this Archive/Unarchive control was rendered). Distinct from
+   * "not_found", which stays reserved for the row genuinely not existing
+   * in this organization.
+   */
+  | { ok: false; reason: "conflict" };
 
 /**
  * Archive is visibility, not a mutation of business meaning — a
@@ -616,8 +799,19 @@ export type ArchiveQuoteResult =
  * archiveLeadAction/unarchiveLeadAction exactly, including idempotency
  * (archiving an already-archived Quote is a harmless no-op, not a new
  * Activity event).
+ *
+ * `expectedUpdatedAt` (F1.2D.2A) — see this module's own header comment.
+ * Archive/unarchive is not gated on lifecycle status, but it still needs
+ * its own revision check: without one, a stale Archive click could
+ * silently win a race against a concurrent edit/issue/Portal decision
+ * with no indication anything else had just happened to this Quote.
  */
-export async function archiveQuoteAction(quoteId: string): Promise<ArchiveQuoteResult> {
+export async function archiveQuoteAction(quoteId: string, expectedUpdatedAt: string): Promise<ArchiveQuoteResult> {
+  if (!isCanonicalIso(expectedUpdatedAt)) {
+    return { ok: false, reason: "conflict" };
+  }
+  const expectedDate = new Date(expectedUpdatedAt);
+
   const { user, organizationId } = await getCurrentUserOrganization();
 
   const limitCheck = checkRateLimit(QUOTE_UPDATE_LIMIT, user.id);
@@ -634,11 +828,11 @@ export async function archiveQuoteAction(quoteId: string): Promise<ArchiveQuoteR
     const alreadyArchived = existing.archivedAt !== null;
 
     const result = await tx.quote.updateMany({
-      where: { id: quoteId, organizationId },
-      data: { archivedAt: existing.archivedAt ?? new Date() },
+      where: { id: quoteId, organizationId, updatedAt: expectedDate },
+      data: { archivedAt: existing.archivedAt ?? new Date(), updatedAt: nextRevision(expectedDate) },
     });
     if (result.count === 0) {
-      return "not_found" as const;
+      return "conflict" as const;
     }
 
     if (!alreadyArchived) {
@@ -656,11 +850,17 @@ export async function archiveQuoteAction(quoteId: string): Promise<ArchiveQuoteR
   });
 
   if (outcome === "not_found") return { ok: false, reason: "not_found" };
+  if (outcome === "conflict") return { ok: false, reason: "conflict" };
   revalidatePath("/quotes");
   return { ok: true };
 }
 
-export async function unarchiveQuoteAction(quoteId: string): Promise<ArchiveQuoteResult> {
+export async function unarchiveQuoteAction(quoteId: string, expectedUpdatedAt: string): Promise<ArchiveQuoteResult> {
+  if (!isCanonicalIso(expectedUpdatedAt)) {
+    return { ok: false, reason: "conflict" };
+  }
+  const expectedDate = new Date(expectedUpdatedAt);
+
   const { user, organizationId } = await getCurrentUserOrganization();
 
   const limitCheck = checkRateLimit(QUOTE_UPDATE_LIMIT, user.id);
@@ -677,11 +877,11 @@ export async function unarchiveQuoteAction(quoteId: string): Promise<ArchiveQuot
     const wasArchived = existing.archivedAt !== null;
 
     const result = await tx.quote.updateMany({
-      where: { id: quoteId, organizationId },
-      data: { archivedAt: null },
+      where: { id: quoteId, organizationId, updatedAt: expectedDate },
+      data: { archivedAt: null, updatedAt: nextRevision(expectedDate) },
     });
     if (result.count === 0) {
-      return "not_found" as const;
+      return "conflict" as const;
     }
 
     if (wasArchived) {
@@ -699,6 +899,7 @@ export async function unarchiveQuoteAction(quoteId: string): Promise<ArchiveQuot
   });
 
   if (outcome === "not_found") return { ok: false, reason: "not_found" };
+  if (outcome === "conflict") return { ok: false, reason: "conflict" };
   revalidatePath("/quotes");
   return { ok: true };
 }
@@ -763,13 +964,28 @@ export type ConvertQuoteToInvoiceResult =
 export async function convertQuoteToInvoiceAction(
   quoteId: string,
   invoiceNumberRaw: string,
-  projectId?: string | null,
+  projectId: string | null | undefined,
+  expectedUpdatedAt: string,
 ): Promise<ConvertQuoteToInvoiceResult> {
   const invoiceNumber = invoiceNumberRaw.trim();
   if (!invoiceNumber) {
     return { ok: false, reason: "validation", fieldErrors: { invoiceNumber: "Invoice number is required." } };
   }
   const targetProjectId = projectId ?? null;
+
+  // F1.2D.2A — see this module's own header comment for the full
+  // revision-token mechanism. In practice unreachable through this
+  // app's own UI today (updateQuoteAction/reopenQuoteAction both refuse
+  // to touch an APPROVED Quote, so nothing can change its content or
+  // status out from under a Staff member viewing it — see this
+  // function's own header comment on the eligibility re-check below),
+  // but still enforced here, atomically, for defense-in-depth and
+  // because §10 requires a valid expected revision on every applicable
+  // existing-Quote mutation, this one included.
+  if (!isCanonicalIso(expectedUpdatedAt)) {
+    return { ok: false, reason: "invalid_transition" };
+  }
+  const expectedDate = new Date(expectedUpdatedAt);
 
   const { user, organizationId } = await getCurrentUserOrganization();
 
@@ -852,12 +1068,27 @@ export async function convertQuoteToInvoiceAction(
       // record, no organizationId in its own filter) — always the
       // org-scoped, guarded `updateMany` form this codebase's own
       // security check requires for every Quote mutation.
+      //
+      // F1.2D.2A — `updatedAt: expectedDate` added alongside the
+      // existing `convertedInvoiceId: null` guard (this module's own
+      // header comment). On a zero-count miss, a same-transaction
+      // re-read disambiguates WHY: a genuine double-conversion race
+      // (convertedInvoiceId is now actually set — the pre-existing,
+      // unchanged QuoteConversionRaceError/"already_converted" path) vs.
+      // a stale revision for any other reason (convertedInvoiceId still
+      // null — a new, distinct QuoteStaleVersionError/
+      // "invalid_transition" path) — so the two failures are never
+      // conflated into the same, potentially misleading message.
       const guarded = await tx.quote.updateMany({
-        where: { id: quoteId, organizationId, convertedInvoiceId: null },
-        data: { convertedInvoiceId: invoice.id },
+        where: { id: quoteId, organizationId, convertedInvoiceId: null, updatedAt: expectedDate },
+        data: { convertedInvoiceId: invoice.id, updatedAt: nextRevision(expectedDate) },
       });
       if (guarded.count !== 1) {
-        throw new QuoteConversionRaceError();
+        const reread = await tx.quote.findFirst({ where: { id: quoteId, organizationId }, select: { convertedInvoiceId: true } });
+        if (reread && isQuoteConverted({ convertedInvoiceId: reread.convertedInvoiceId })) {
+          throw new QuoteConversionRaceError();
+        }
+        throw new QuoteStaleVersionError();
       }
 
       await createActivity(tx, {
@@ -899,6 +1130,13 @@ export async function convertQuoteToInvoiceAction(
       // Invoice/InvoiceLineItem rows this same attempt just created roll
       // back with the throw, never left behind as an orphan.
       return { ok: false, reason: "already_converted" };
+    }
+    if (err instanceof QuoteStaleVersionError) {
+      // F1.2D.2A — a stale revision for a reason other than an actual
+      // conversion race (see the guarded updateMany's own comment above).
+      // The same roll-back guarantee applies: this attempt's own
+      // just-created Invoice/InvoiceLineItem rows never persist.
+      return { ok: false, reason: "invalid_transition" };
     }
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
       if (mapInvoiceWriteError(err) === "INVOICE_NUMBER_CONFLICT") {

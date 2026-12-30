@@ -143,7 +143,12 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
     })),
   };
 
-  const boundUpdateQuoteAction = updateQuoteAction.bind(null, quote.id);
+  // F1.2D.2A — bound with this exact render's own `quote.updatedAt`
+  // (never re-derived inside the action itself) as the revision token
+  // every guarded Quote write now requires; see updateQuoteAction's own
+  // doc comment in ../actions.ts for the full mechanism.
+  const expectedUpdatedAt = quote.updatedAt.toISOString();
+  const boundUpdateQuoteAction = updateQuoteAction.bind(null, quote.id, expectedUpdatedAt);
 
   const readOnlyLineItems = quote.items.map((item) => ({
     description: item.description,
@@ -171,6 +176,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
           <div className={`p-6 ${CARD_SURFACE_CLASSES}`}>
             <QuoteDraftPanel
               quoteId={quote.id}
+              expectedUpdatedAt={expectedUpdatedAt}
               recipientType={quote.clientId ? "CLIENT" : "LEAD"}
               action={boundUpdateQuoteAction}
               leads={leadOptions}
@@ -186,6 +192,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
             <div className="border-border-default mt-6 border-t pt-6">
               <QuoteLifecycleControls
                 quoteId={quote.id}
+                expectedUpdatedAt={expectedUpdatedAt}
                 status={quote.status}
                 expired={expired}
                 convertedInvoiceId={quote.convertedInvoiceId}
@@ -226,6 +233,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
           <div className={`p-6 ${CARD_SURFACE_CLASSES}`}>
             <QuoteSentPanel
               quoteId={quote.id}
+              expectedUpdatedAt={expectedUpdatedAt}
               archivedAt={quote.archivedAt}
               organizationTimezone={organizationTimezone}
               now={now}
@@ -312,6 +320,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
         />
         <QuoteLifecycleControls
           quoteId={quote.id}
+          expectedUpdatedAt={expectedUpdatedAt}
           status={quote.status}
           expired={expired}
           convertedInvoiceId={quote.convertedInvoiceId}

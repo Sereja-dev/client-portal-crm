@@ -177,6 +177,7 @@ export default async function PortalQuoteDetailPage({ params }: { params: Promis
               quoteNumber={quote.number}
               total={quote.total}
               currency={quote.currency}
+              expectedUpdatedAt={quote.updatedAt.toISOString()}
             />
           </div>
         )}

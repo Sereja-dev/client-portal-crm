@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { createQuoteAction, updateQuoteAction } from "@/app/(dashboard)/quotes/actions";
+import { approvePortalQuoteAction } from "@/app/portal/(app)/quotes/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
-import { actAs, resetAuthMock } from "../../support/auth-mock";
+import { actAs, setMockAuthUser, resetAuthMock } from "../../support/auth-mock";
 
 /**
  * Quotes / Estimates Phase 2 — updateQuoteAction. Covers RETURN FORMAT
@@ -50,8 +51,10 @@ describe("updateQuoteAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
+    const current = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
     const result = await updateQuoteAction(
       created.quoteId,
+      current.updatedAt.toISOString(),
       baseInput({ clientId: fixtures.clientA.id, title: "Updated title" }),
     );
     expect(result.ok).toBe(true);
@@ -71,7 +74,8 @@ describe("updateQuoteAction", () => {
       data: { name: `${NAME_PREFIX}-Other-Client`, organizationId: fixtures.orgA.id, userId: fixtures.owner.id },
     });
     try {
-      const result = await updateQuoteAction(created.quoteId, baseInput({ clientId: otherClient.id }));
+      const current = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+      const result = await updateQuoteAction(created.quoteId, current.updatedAt.toISOString(), baseInput({ clientId: otherClient.id }));
       expect(result.ok).toBe(true);
       const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
       expect(quote.clientId).toBe(otherClient.id);
@@ -87,7 +91,8 @@ describe("updateQuoteAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
-    const result = await updateQuoteAction(created.quoteId, baseInput({ clientId: fixtures.clientB.id }));
+    const current = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    const result = await updateQuoteAction(created.quoteId, current.updatedAt.toISOString(), baseInput({ clientId: fixtures.clientB.id }));
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("invalid_target");
@@ -102,8 +107,10 @@ describe("updateQuoteAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
+    const current = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
     const result = await updateQuoteAction(
       created.quoteId,
+      current.updatedAt.toISOString(),
       baseInput({
         clientId: fixtures.clientA.id,
         items: [{ description: "New item", quantity: "2", unitPrice: "25.00" }],
@@ -124,12 +131,12 @@ describe("updateQuoteAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
-    await prisma.quote.update({
+    const sent = await prisma.quote.update({
       where: { id: created.quoteId },
       data: { status: "SENT", sentAt: new Date(), recipientName: "Snapshot Name", recipientEmail: "snapshot@example.com" },
     });
 
-    const result = await updateQuoteAction(created.quoteId, baseInput({ clientId: fixtures.clientA.id, title: "Post-send edit" }));
+    const result = await updateQuoteAction(created.quoteId, sent.updatedAt.toISOString(), baseInput({ clientId: fixtures.clientA.id, title: "Post-send edit" }));
     expect(result.ok).toBe(true);
 
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
@@ -151,9 +158,9 @@ describe("updateQuoteAction", () => {
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
+    const approved = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
 
-    const result = await updateQuoteAction(created.quoteId, baseInput({ clientId: fixtures.clientA.id, title: "Should not apply" }));
+    const result = await updateQuoteAction(created.quoteId, approved.updatedAt.toISOString(), baseInput({ clientId: fixtures.clientA.id, title: "Should not apply" }));
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("immutable");
@@ -167,9 +174,9 @@ describe("updateQuoteAction", () => {
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "DECLINED", declinedAt: new Date() } });
+    const declined = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "DECLINED", declinedAt: new Date() } });
 
-    const result = await updateQuoteAction(created.quoteId, baseInput({ clientId: fixtures.clientA.id, title: "Should not apply" }));
+    const result = await updateQuoteAction(created.quoteId, declined.updatedAt.toISOString(), baseInput({ clientId: fixtures.clientA.id, title: "Should not apply" }));
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("immutable");
@@ -192,12 +199,12 @@ describe("updateQuoteAction", () => {
       },
     });
     try {
-      await prisma.quote.update({
+      const converted = await prisma.quote.update({
         where: { id: created.quoteId },
         data: { status: "APPROVED", approvedAt: new Date(), convertedInvoiceId: invoice.id },
       });
 
-      const result = await updateQuoteAction(created.quoteId, baseInput({ clientId: fixtures.clientA.id, title: "Should not apply" }));
+      const result = await updateQuoteAction(created.quoteId, converted.updatedAt.toISOString(), baseInput({ clientId: fixtures.clientA.id, title: "Should not apply" }));
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.reason).toBe("immutable");
@@ -215,7 +222,7 @@ describe("updateQuoteAction", () => {
     resetAuthMock();
 
     actAs(fixtures.owner, fixtures.orgA.id);
-    const result = await updateQuoteAction(foreignCreated.quoteId, baseInput({ clientId: fixtures.clientA.id }));
+    const result = await updateQuoteAction(foreignCreated.quoteId, new Date().toISOString(), baseInput({ clientId: fixtures.clientA.id }));
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("not_found");
@@ -237,9 +244,123 @@ describe("updateQuoteAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok || !existing.ok) return;
 
-    const result = await updateQuoteAction(created.quoteId, baseInput({ number: existingNumber, clientId: fixtures.clientA.id }));
+    const current = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    const result = await updateQuoteAction(created.quoteId, current.updatedAt.toISOString(), baseInput({ number: existingNumber, clientId: fixtures.clientA.id }));
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("duplicate_quote_number");
+  });
+
+  it("F1.2D.2A — a stale Save is rejected with 'conflict', and its own QuoteItems are left completely intact — never deleted ahead of the (failing) guarded write", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const staleToken = (await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } })).updatedAt.toISOString();
+    // A concurrent write lands first — any write bumps updatedAt, making
+    // the token above stale for the attempt below.
+    await prisma.quote.update({ where: { id: created.quoteId }, data: { title: "Changed concurrently" } });
+
+    const beforeItems = await prisma.quoteItem.findMany({ where: { quoteId: created.quoteId }, orderBy: { position: "asc" } });
+    expect(beforeItems).toHaveLength(1);
+
+    const result = await updateQuoteAction(
+      created.quoteId,
+      staleToken,
+      baseInput({ clientId: fixtures.clientA.id, items: [{ description: "Never persisted", quantity: "1", unitPrice: "999.00" }] }),
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("conflict");
+
+    const afterItems = await prisma.quoteItem.findMany({ where: { quoteId: created.quoteId }, orderBy: { position: "asc" } });
+    expect(afterItems).toHaveLength(1);
+    expect(afterItems[0].id).toBe(beforeItems[0].id); // the SAME row, never deleted and recreated
+    expect(afterItems[0].unitPrice.toString()).toBe(beforeItems[0].unitPrice.toString());
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.title).toBe("Changed concurrently"); // the concurrent write's own content, untouched by the rejected attempt
+  });
+
+  it("F1.2D.2A — scenario A: two staff members saving the same initial DRAFT revision concurrently — exactly one succeeds, the loser reports a conflict, never a silent overwrite", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const sharedToken = (await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } })).updatedAt.toISOString();
+    const [resultA, resultB] = await Promise.all([
+      updateQuoteAction(created.quoteId, sharedToken, baseInput({ clientId: fixtures.clientA.id, title: "Edit A" })),
+      updateQuoteAction(created.quoteId, sharedToken, baseInput({ clientId: fixtures.clientA.id, title: "Edit B" })),
+    ]);
+
+    const results = [resultA, resultB];
+    const wins = results.filter((r) => r.ok);
+    const losses = results.filter((r) => !r.ok);
+    expect(wins).toHaveLength(1);
+    expect(losses).toHaveLength(1);
+    expect((losses[0] as { reason: string }).reason).toBe("conflict");
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    // Whichever edit actually won is the one persisted — never a mix of
+    // both, and never silently reported as a success for the loser too.
+    expect(["Edit A", "Edit B"]).toContain(quote.title);
+  });
+
+  it("F1.2D.2A — the highest-severity scenario this task exists to close: a stale Staff Save (its own token captured while this Quote was still SENT) cannot silently overwrite a Portal approval that has since landed — rejected, not silently reverted to DRAFT carrying the Staff member's own edit", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    // The Staff member's page loads a still-SENT Quote and captures this
+    // exact revision token.
+    const sentToken = (await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } })).updatedAt.toISOString();
+
+    // Before the Staff member submits Save, the actual Client approves
+    // it through the real Portal action (never a raw DB mutation
+    // standing in for it) — a genuine cross-surface sequence, not
+    // merely simulated.
+    resetAuthMock();
+    setMockAuthUser({ id: fixtures.portalUser.id, email: fixtures.portalUser.email });
+    const approval = await approvePortalQuoteAction(created.quoteId, sentToken);
+    expect(approval).toEqual({ ok: true });
+    resetAuthMock();
+
+    // The Staff member, still looking at their own stale, pre-approval
+    // page, submits Save.
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const result = await updateQuoteAction(created.quoteId, sentToken, baseInput({ clientId: fixtures.clientA.id, title: "Should never apply" }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    // Caught here by this function's own pre-existing early status check
+    // (existing.status === "APPROVED" -> "immutable") — this exact
+    // SEQUENTIAL ordering (the approval fully commits before the Save's
+    // own transaction even starts) was already safe before F1.2D.2A.
+    // What F1.2D.2A actually adds is the final guarded write's own
+    // `status`/`convertedInvoiceId`/`updatedAt` WHERE clause as
+    // defense-in-depth for this same outcome, AND — critically — closes
+    // the genuinely new gap this early check alone cannot: the approval
+    // landing mid-flight, between THIS transaction's own early read and
+    // its own final write (that interleaving cannot be deterministically
+    // constructed from outside the transaction without either modifying
+    // the action's source or relying on non-deterministic timing, both
+    // disallowed as proof here — it is CONFIRMED BY SOURCE in the final
+    // report, not reproduced). In that interleaved case, this function's
+    // early read would itself see "SENT" (stale), so the early check
+    // above would NOT catch it — only the final guarded `updateMany`'s
+    // own `updatedAt: expectedDate` would, for exactly the same reason
+    // the "two staff members saving the same revision" test above
+    // demonstrates directly against a content-only (non-status) race.
+    expect(result.reason).toBe("immutable");
+
+    // The Client's own approval is exactly what remains persisted — not
+    // silently reverted to DRAFT, and not carrying the Staff member's
+    // own rejected edit.
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.status).toBe("APPROVED");
+    expect(quote.approvedAt).not.toBeNull();
+    expect(quote.title).not.toBe("Should never apply");
   });
 });

@@ -59,6 +59,7 @@ import type { QuoteWritableInput } from "@/lib/validation/quote";
  */
 export function QuoteDraftPanel({
   quoteId,
+  expectedUpdatedAt,
   recipientType,
   action,
   leads,
@@ -68,6 +69,8 @@ export function QuoteDraftPanel({
   companyDisplayName,
 }: {
   quoteId: string;
+  /** F1.2D.2A — this Quote's own `updatedAt` as the edit page rendered it, forwarded to QuoteSendControl as its required revision token; `action` below is separately already bound with the same value by the page. */
+  expectedUpdatedAt: string;
   recipientType: "CLIENT" | "LEAD";
   action: (input: QuoteWritableInput) => Promise<CreateQuoteResult | UpdateQuoteResult>;
   leads: QuoteTargetOption[];
@@ -98,6 +101,7 @@ export function QuoteDraftPanel({
       />
       <QuoteSendControl
         quoteId={quoteId}
+        expectedUpdatedAt={expectedUpdatedAt}
         recipientType={recipientType}
         disabled={dirty || formPending}
         onPendingChange={setIssuePending}

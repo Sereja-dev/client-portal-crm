@@ -47,8 +47,9 @@ describe("archiveQuoteAction / unarchiveQuoteAction", () => {
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
+    const current = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
 
-    const result = await archiveQuoteAction(created.quoteId);
+    const result = await archiveQuoteAction(created.quoteId, current.updatedAt.toISOString());
     expect(result.ok).toBe(true);
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
     expect(quote.archivedAt).not.toBeNull();
@@ -64,25 +65,56 @@ describe("archiveQuoteAction / unarchiveQuoteAction", () => {
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    await archiveQuoteAction(created.quoteId);
+    const beforeArchive = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    const archived = await archiveQuoteAction(created.quoteId, beforeArchive.updatedAt.toISOString());
+    expect(archived.ok).toBe(true);
+    const afterArchive = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
 
-    const result = await unarchiveQuoteAction(created.quoteId);
+    const result = await unarchiveQuoteAction(created.quoteId, afterArchive.updatedAt.toISOString());
     expect(result.ok).toBe(true);
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
     expect(quote.archivedAt).toBeNull();
   });
 
-  it("39. archiving an already-archived Quote is idempotent — no duplicate Activity row", async () => {
+  it("39. archiving an already-archived Quote (with the current revision) is idempotent — no duplicate Activity row", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
-    const first = await archiveQuoteAction(created.quoteId);
+    const beforeFirst = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    const first = await archiveQuoteAction(created.quoteId, beforeFirst.updatedAt.toISOString());
     expect(first.ok).toBe(true);
-    const second = await archiveQuoteAction(created.quoteId);
+    // F1.2D.2A — the second call must supply the CURRENT (post-first-
+    // archive) revision, exactly as a real caller would after its own
+    // router.refresh(); it is the already-archived STATE that makes this
+    // idempotent (no new Activity), not a stale token.
+    const beforeSecond = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    const second = await archiveQuoteAction(created.quoteId, beforeSecond.updatedAt.toISOString());
     expect(second.ok).toBe(true);
 
+    const activities = await prisma.activity.findMany({
+      where: { entityType: "QUOTE", entityId: created.quoteId, action: "UPDATED" },
+    });
+    expect(activities).toHaveLength(1);
+  });
+
+  it("F1.2D.2A — duplicate archive attempts using the SAME stale revision token: only the first succeeds, the second safely reports a conflict rather than a false success or a second Activity row", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const staleToken = (await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } })).updatedAt.toISOString();
+    const first = await archiveQuoteAction(created.quoteId, staleToken);
+    expect(first.ok).toBe(true);
+    const second = await archiveQuoteAction(created.quoteId, staleToken);
+    expect(second.ok).toBe(false);
+    if (second.ok) return;
+    expect(second.reason).toBe("conflict");
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.archivedAt).not.toBeNull();
     const activities = await prisma.activity.findMany({
       where: { entityType: "QUOTE", entityId: created.quoteId, action: "UPDATED" },
     });
@@ -94,9 +126,9 @@ describe("archiveQuoteAction / unarchiveQuoteAction", () => {
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
+    const approved = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
 
-    const result = await archiveQuoteAction(created.quoteId);
+    const result = await archiveQuoteAction(created.quoteId, approved.updatedAt.toISOString());
     expect(result.ok).toBe(true);
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
     expect(quote.archivedAt).not.toBeNull();
@@ -111,7 +143,7 @@ describe("archiveQuoteAction / unarchiveQuoteAction", () => {
     resetAuthMock();
 
     actAs(fixtures.owner, fixtures.orgA.id);
-    const result = await archiveQuoteAction(foreignCreated.quoteId);
+    const result = await archiveQuoteAction(foreignCreated.quoteId, new Date().toISOString());
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("not_found");
