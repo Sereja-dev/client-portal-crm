@@ -26,10 +26,19 @@ export type ResolveQuoteTargetResult =
 
 /**
  * Accepts either the top-level `prisma` client or an open
- * Prisma.TransactionClient, so a caller can resolve the target either
- * before opening its own write transaction (create) or from inside one
- * (an update that's also changing the target, alongside other writes in
- * the same transaction).
+ * Prisma.TransactionClient. For a `"client"` target this distinction
+ * never matters (a Client is never "converted" into something else
+ * later, so there is nothing to coordinate against). For a `"lead"`
+ * target it matters a great deal — see the `FOR UPDATE` lock below's own
+ * doc comment — and every caller resolving a Lead target MUST now do so
+ * from inside its own open transaction (passing `tx`, never the bare
+ * `prisma` client) for that lock to provide any actual protection: a
+ * `SELECT ... FOR UPDATE` issued outside an explicit transaction is
+ * syntactically valid but acquires and immediately releases the lock
+ * within Postgres's own implicit single-statement transaction, providing
+ * no protection across the separate statement that later writes the
+ * Quote itself. (This technical possibility is exactly the pre-fix defect
+ * createQuoteAction had — see that function's own corrected comment.)
  */
 export async function resolveQuoteTarget(
   client: Prisma.TransactionClient | typeof prisma,
@@ -47,16 +56,37 @@ export async function resolveQuoteTarget(
     return { ok: true, target: { leadId: null, clientId: clientRow.id } };
   }
 
-  // Archived Leads are excluded — the same "archivedAt: null" gate
-  // convertLeadToClientAction's own pre-check already applies to Lead
-  // conversion, treated here as the established product precedent for
-  // "is this Lead a valid target for a new commitment" (a Quote, exactly
-  // like a conversion, is a real forward-looking commitment against this
-  // Lead, not a passive read).
-  const lead = await client.lead.findFirst({
-    where: { id: target.leadId, organizationId, archivedAt: null },
-    select: { id: true, convertedClientId: true },
-  });
+  // F1.2D.2A follow-up — `SELECT ... FOR UPDATE` (independent review):
+  // the real coordination point between a Quote establishing, or
+  // re-establishing, a Lead-only association and that SAME Lead's own
+  // conversion to a Client. convertLeadToClientAction's own guarded
+  // `tx.lead.updateMany({where:{id, organizationId, convertedClientId:
+  // null}, ...})` already takes an equivalent row-level lock on this
+  // exact row as an ordinary, automatic side effect of being an UPDATE —
+  // nothing changes on that side. Whichever transaction reaches this
+  // Lead row first (here, or that `updateMany`) holds the lock until its
+  // own commit or rollback; the other side's own attempt to read or
+  // write that same row blocks until then, and — critically — Postgres
+  // re-evaluates any WHERE clause referencing this row's columns against
+  // its latest committed state once the lock is actually acquired,
+  // never against a snapshot taken before the wait began. This closes a
+  // genuinely reachable race (confirmed by source, not sub-millisecond):
+  // without it, a Quote could be created, or re-targeted to this Lead,
+  // using a `convertedClientId` value read moments before a concurrent
+  // conversion committed and ran its own reconciliation sweep — a sweep
+  // that only ever matches rows already present in the database at the
+  // exact instant it executes, so a Quote that did not yet exist (or
+  // did not yet carry this leadId) at that instant is never caught by
+  // it, and nothing revisits the question afterward.
+  //
+  // Organization-scoped and `archivedAt IS NULL`-gated identically to
+  // the pre-existing `findFirst` this replaces — only the locking
+  // mechanism is new, not the eligibility rule itself.
+  const [lead] = await client.$queryRaw<{ id: string; convertedClientId: string | null }[]>`
+    SELECT "id", "convertedClientId" FROM "Lead"
+    WHERE "id" = ${target.leadId}::uuid AND "organizationId" = ${organizationId}::uuid AND "archivedAt" IS NULL
+    FOR UPDATE
+  `;
   if (!lead) {
     return { ok: false, reason: "invalid_target" };
   }

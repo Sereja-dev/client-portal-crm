@@ -166,11 +166,6 @@ export async function createQuoteAction(input: QuoteWritableInput): Promise<Crea
     return { ok: false, reason: "rate_limited" };
   }
 
-  const targetResult = await resolveQuoteTarget(prisma, organizationId, values.target);
-  if (!targetResult.ok) {
-    return { ok: false, reason: "invalid_target" };
-  }
-
   const calc = calculateQuoteTotals({
     subtotalSource: { mode: "lineItems", lineItems: values.items },
     discount: values.discountType === "NONE" ? { type: "NONE" } : { type: values.discountType, value: values.discountValue ?? "" },
@@ -181,8 +176,31 @@ export async function createQuoteAction(input: QuoteWritableInput): Promise<Crea
     return { ok: false, reason: "validation", fieldErrors: mapped.fieldErrors ?? {}, itemErrors: mapped.itemErrors };
   }
 
+  const target = values.target;
+
   try {
-    const quote = await prisma.$transaction(async (tx) => {
+    // F1.2D.2A follow-up — target resolution moved INSIDE this
+    // transaction (independent review): it previously ran against the
+    // bare `prisma` client, before this transaction even opened. For a
+    // Lead target specifically, that meant the `SELECT ... FOR UPDATE`
+    // resolveQuoteTarget now takes (see that function's own doc comment)
+    // would acquire and immediately release its lock in its own
+    // single-statement implicit transaction, providing no protection
+    // across the gap to this later, separate `tx.quote.create()` call —
+    // a genuinely reachable race (confirmed by source, not
+    // sub-millisecond: real application logic, including this totals
+    // calculation above, ran in between the two). Resolving the target
+    // from inside `tx`, immediately before the write that depends on it,
+    // is what makes the lock actually matter: it is now held from the
+    // moment this Lead row is read until this entire transaction commits
+    // or rolls back, serializing against convertLeadToClientAction's own
+    // equivalent lock on the same row.
+    const outcome = await prisma.$transaction(async (tx) => {
+      const targetResult = await resolveQuoteTarget(tx, organizationId, target);
+      if (!targetResult.ok) {
+        return { status: "invalid_target" as const };
+      }
+
       const created = await tx.quote.create({
         data: {
           organizationId,
@@ -225,11 +243,15 @@ export async function createQuoteAction(input: QuoteWritableInput): Promise<Crea
         metadata: buildQuoteActivityMetadata(created, user.name),
       });
 
-      return created;
+      return { status: "created" as const, quote: created };
     });
 
+    if (outcome.status === "invalid_target") {
+      return { ok: false, reason: "invalid_target" };
+    }
+
     revalidatePath("/quotes");
-    return { ok: true, quoteId: quote.id };
+    return { ok: true, quoteId: outcome.quote.id };
   } catch (err) {
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002" && mapQuoteWriteError(err) === "QUOTE_NUMBER_CONFLICT") {
       return { ok: false, reason: "duplicate_quote_number" };

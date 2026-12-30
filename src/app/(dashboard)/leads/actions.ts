@@ -1001,6 +1001,23 @@ export async function convertLeadToClientAction(
       // count is 0 here and the whole transaction throws, rolling back
       // the Client row (and its Activity) this same transaction just
       // created.
+      //
+      // F1.2D.2A follow-up — this UPDATE is also the OTHER side of the
+      // lock-ordering contract resolveQuoteTarget's own `SELECT ... FOR
+      // UPDATE` establishes (src/lib/quotes/target.ts, used by
+      // createQuoteAction and updateQuoteAction whenever a Quote
+      // establishes or re-establishes a Lead-only association): an
+      // UPDATE statement takes an ordinary, automatic row-level lock on
+      // every row it touches, held until this transaction's own commit
+      // or rollback, in the exact same conflicting class as that
+      // `FOR UPDATE` lock. Whichever side reaches this Lead row first
+      // completes its own entire remaining work before the other can
+      // even begin evaluating it — never a cycle between the two (both
+      // always treat the Lead row as their first and only shared
+      // contested resource, before ever touching a Quote row), so this
+      // pairing cannot deadlock. No code change was needed on this side
+      // specifically — the existing guarded `updateMany` already
+      // provides it; only documented here for the full picture.
       // Custom Statuses Phase 1 (Section P/H) — synced alongside
       // `stage: "WON"` below; the one real WON system definition
       // Section H's own audit found.

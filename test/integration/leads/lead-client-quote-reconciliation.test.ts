@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { prisma } from "@/lib/prisma";
 import { createLeadAction, convertLeadToClientAction } from "@/app/(dashboard)/leads/actions";
 import { createQuoteAction, updateQuoteAction, sendQuoteAction } from "@/app/(dashboard)/quotes/actions";
+import { resolveQuoteTarget } from "@/lib/quotes/target";
 import { createActivity } from "@/lib/activity/create-activity";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { actAs, resetAuthMock } from "../../support/auth-mock";
@@ -477,5 +478,253 @@ describe("Lead -> Client conversion reconciles attached Quotes", () => {
       expect(quote.clientId).toBe(conversionResult.clientId);
       expect(quote.updatedAt.getTime()).toBeGreaterThan(beforeById.get(quote.id)!);
     }
+  });
+});
+
+/**
+ * F1.2D.2A follow-up — the residual race independent review identified
+ * between a Quote operation establishing a Lead-only association
+ * (createQuoteAction, updateQuoteAction) and that same Lead's own
+ * conversion (convertLeadToClientAction). resolveQuoteTarget's own
+ * `SELECT ... FOR UPDATE` (src/lib/quotes/target.ts) is the fix; see
+ * that function's own doc comment for the full transaction-ordering
+ * argument this suite backs with regression coverage.
+ *
+ * PGlite-only limitation, stated plainly rather than glossed over: this
+ * project's local test infrastructure is a SINGLE-CONNECTION PGlite
+ * instance (confirmed in vitest.integration.config.mts's own comments
+ * and src/lib/prisma.ts's own `max: 1` pool cap) — no environment
+ * available to this task provides an isolated, disposable, genuinely
+ * multi-connection local PostgreSQL (checked directly: no `psql`,
+ * `pg_ctl`, `postgres` binary, or `docker` is available here), and
+ * standing restrictions forbid installing one or using the real
+ * Production/Supabase connection string this project's own `.env`
+ * otherwise points at. True overlapping-transaction reproduction is
+ * therefore NOT attempted anywhere below, and none of these tests claim
+ * it. What IS tested, deterministically and sequentially: (a) a direct,
+ * reproduced demonstration of the PRE-FIX call pattern's own real
+ * vulnerability, and (b) every reachable end state the race could
+ * produce, proven correct under the fix — createQuoteAction and
+ * updateQuoteAction are exercised exactly as a real caller would, never
+ * via a raw DB mutation standing in for them.
+ */
+describe("Quote-association vs. Lead-conversion lock ordering (F1.2D.2A follow-up)", () => {
+  let fixtures: TestFixtures;
+  const PREFIX = "Quote-LeadLock";
+
+  function uniqueNumber(): string {
+    return `${PREFIX}-${randomUUID().slice(0, 8)}`;
+  }
+
+  function baseQuoteInput(overrides: Record<string, unknown> = {}) {
+    return {
+      number: uniqueNumber(),
+      issueDate: "2026-06-01",
+      currency: "USD",
+      items: [{ description: "Design", quantity: "1", unitPrice: "25.00" }],
+      ...overrides,
+    };
+  }
+
+  beforeAll(async () => {
+    fixtures = await seedTestData();
+  });
+
+  afterEach(() => {
+    resetAuthMock();
+  });
+
+  afterAll(async () => {
+    // Quote rows first (Restrict on clientId), then the Clients this
+    // describe block's own Lead conversions created — same ordering
+    // discipline the file's first describe block already established
+    // above (its own identical "Client.organizationId is onDelete:
+    // SetNull, not Cascade" comment applies here too).
+    await prisma.quote.deleteMany({ where: { organizationId: { in: [fixtures.orgA.id, fixtures.orgB.id] } } });
+    await prisma.client.deleteMany({ where: { name: { startsWith: PREFIX } } });
+    await cleanupTestData(fixtures);
+  });
+
+  it("CONFIRMED BY REPRODUCTION — the pre-fix call pattern (resolving a Lead target BEFORE the Lead's own conversion commits, then writing a Quote from that stale resolution afterward) really did leave a Quote permanently missing its Client association", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${PREFIX}-OldBugRepro-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const leadId = leadResult.leadId;
+
+    // Step 1 — exactly createQuoteAction's own PRE-FIX call site:
+    // resolveQuoteTarget called directly against the bare `prisma`
+    // client, outside any transaction (the historical defect — see
+    // createQuoteAction's own corrected comment). Reproduced here
+    // directly, without reverting any source file, since this is simply
+    // calling the same exported function the old code called, the same
+    // way.
+    const staleTarget = await resolveQuoteTarget(prisma, fixtures.orgA.id, { kind: "lead", leadId });
+    expect(staleTarget.ok).toBe(true);
+    if (!staleTarget.ok) return;
+    expect(staleTarget.target.clientId).toBeNull(); // not yet converted, at this exact moment
+
+    // Step 2 — the OTHER transaction (Lead conversion) commits in full,
+    // entirely in between — modeling real application logic (parsing,
+    // rate-limiting, totals calculation) running in the gap, not a
+    // sub-millisecond window.
+    const conversionResult = await convertLeadToClientAction(leadId);
+    expect(conversionResult.ok).toBe(true);
+    if (!conversionResult.ok) return;
+
+    // Step 3 — a Quote is written using the STALE target captured in
+    // step 1, exactly what the pre-fix createQuoteAction's own later,
+    // separate `tx.quote.create()` call would have done with it.
+    const staleQuote = await prisma.quote.create({
+      data: {
+        organizationId: fixtures.orgA.id,
+        number: uniqueNumber(),
+        status: "DRAFT",
+        leadId: staleTarget.target.leadId,
+        clientId: staleTarget.target.clientId,
+        issueDate: new Date("2026-06-01"),
+        subtotal: "25.00",
+        total: "25.00",
+        createdByUserId: fixtures.owner.id,
+      },
+    });
+
+    // The confirmed defect: a Quote attached to an ALREADY-converted
+    // Lead, yet permanently missing the Client association — the
+    // conversion's own reconciliation sweep already ran and committed in
+    // step 2, before this Quote existed, so it was never caught, and
+    // nothing else ever revisits the question afterward.
+    expect(staleQuote.clientId).toBeNull();
+    expect(staleQuote.leadId).toBe(leadId);
+
+    await prisma.quote.deleteMany({ where: { id: staleQuote.id } });
+  });
+
+  it("the real, fixed createQuoteAction: a Quote created for a Lead AFTER that Lead's own conversion has already committed gets the correct Client association immediately, with no reconciliation needed at all", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${PREFIX}-CreateAfterConvert-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const leadId = leadResult.leadId;
+
+    const conversionResult = await convertLeadToClientAction(leadId);
+    expect(conversionResult.ok).toBe(true);
+    if (!conversionResult.ok) return;
+
+    const quoteResult = await createQuoteAction(baseQuoteInput({ leadId }));
+    expect(quoteResult.ok).toBe(true);
+    if (!quoteResult.ok) return;
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
+    expect(quote.leadId).toBe(leadId);
+    expect(quote.clientId).toBe(conversionResult.clientId);
+    // Unrelated fields survive untouched — this is an ordinary create,
+    // not a reconciliation path.
+    expect(quote.status).toBe("DRAFT");
+    expect(quote.total.toString()).toBe("25");
+  });
+
+  it("the real, fixed createQuoteAction: a Quote created for a Lead BEFORE that Lead's own conversion is correctly swept up by the conversion's own reconciliation afterward (the already-covered, ordinary case, re-asserted here for this suite's own completeness)", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${PREFIX}-CreateBeforeConvert-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const leadId = leadResult.leadId;
+
+    const quoteResult = await createQuoteAction(baseQuoteInput({ leadId }));
+    expect(quoteResult.ok).toBe(true);
+    if (!quoteResult.ok) return;
+
+    const conversionResult = await convertLeadToClientAction(leadId);
+    expect(conversionResult.ok).toBe(true);
+    if (!conversionResult.ok) return;
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
+    expect(quote.clientId).toBe(conversionResult.clientId);
+  });
+
+  it("the real, fixed updateQuoteAction: reassigning an EXISTING Quote's target to a Lead that is ALREADY converted sets the correct Client association immediately", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${PREFIX}-ReassignAfterConvert-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const leadId = leadResult.leadId;
+    const conversionResult = await convertLeadToClientAction(leadId);
+    expect(conversionResult.ok).toBe(true);
+    if (!conversionResult.ok) return;
+
+    const quoteResult = await createQuoteAction(baseQuoteInput({ clientId: fixtures.clientA.id }));
+    expect(quoteResult.ok).toBe(true);
+    if (!quoteResult.ok) return;
+    const current = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
+
+    const result = await updateQuoteAction(quoteResult.quoteId, current.updatedAt.toISOString(), baseQuoteInput({ leadId }));
+    expect(result.ok).toBe(true);
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
+    expect(quote.leadId).toBe(leadId);
+    expect(quote.clientId).toBe(conversionResult.clientId);
+  });
+
+  it("cross-organization isolation holds through the locked path: a Lead id from a DIFFERENT organization is rejected as invalid_target, never locked or leaked, and no Quote is created", async () => {
+    actAs(fixtures.orgBOwner, fixtures.orgB.id);
+    const foreignLeadResult = await createLeadAction({ name: `${PREFIX}-ForeignLead` });
+    expect(foreignLeadResult.ok).toBe(true);
+    if (!foreignLeadResult.ok) return;
+    resetAuthMock();
+
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const quoteCountBefore = await prisma.quote.count({ where: { organizationId: fixtures.orgA.id } });
+    const result = await createQuoteAction(baseQuoteInput({ leadId: foreignLeadResult.leadId }));
+    expect(result).toEqual({ ok: false, reason: "invalid_target" });
+    const quoteCountAfter = await prisma.quote.count({ where: { organizationId: fixtures.orgA.id } });
+    expect(quoteCountAfter).toBe(quoteCountBefore); // no residual Quote from the rolled-back transaction
+  });
+
+  it("an invalid (nonexistent) Lead target inside the transaction leaves no residual Quote behind — the guarded transaction correctly rolls back", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const quoteCountBefore = await prisma.quote.count({ where: { organizationId: fixtures.orgA.id } });
+    const result = await createQuoteAction(baseQuoteInput({ leadId: randomUUID() }));
+    expect(result).toEqual({ ok: false, reason: "invalid_target" });
+    const quoteCountAfter = await prisma.quote.count({ where: { organizationId: fixtures.orgA.id } });
+    expect(quoteCountAfter).toBe(quoteCountBefore);
+  });
+
+  it("independent Leads in the SAME organization do not interfere with each other: converting Lead A never touches a Quote newly created for unrelated, still-unconverted Lead B", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadAResult = await createLeadAction({ name: `${PREFIX}-IndependentA-Lead` });
+    const leadBResult = await createLeadAction({ name: `${PREFIX}-IndependentB-Lead` });
+    expect(leadAResult.ok).toBe(true);
+    expect(leadBResult.ok).toBe(true);
+    if (!leadAResult.ok || !leadBResult.ok) return;
+
+    const quoteBResult = await createQuoteAction(baseQuoteInput({ leadId: leadBResult.leadId }));
+    expect(quoteBResult.ok).toBe(true);
+    if (!quoteBResult.ok) return;
+
+    const conversionAResult = await convertLeadToClientAction(leadAResult.leadId);
+    expect(conversionAResult.ok).toBe(true);
+
+    const quoteB = await prisma.quote.findUniqueOrThrow({ where: { id: quoteBResult.quoteId } });
+    expect(quoteB.leadId).toBe(leadBResult.leadId);
+    expect(quoteB.clientId).toBeNull(); // Lead B is still unconverted — untouched by Lead A's own conversion
+  });
+
+  it("revision advancement: a freshly-created Quote picking up an already-converted Lead's Client directly has its own ordinary, current updatedAt — no stale or reconciliation-style timestamp involved", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${PREFIX}-FreshRevision-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const conversionResult = await convertLeadToClientAction(leadResult.leadId);
+    expect(conversionResult.ok).toBe(true);
+    if (!conversionResult.ok) return;
+
+    const before = Date.now();
+    const quoteResult = await createQuoteAction(baseQuoteInput({ leadId: leadResult.leadId }));
+    expect(quoteResult.ok).toBe(true);
+    if (!quoteResult.ok) return;
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
+    expect(quote.updatedAt.getTime()).toBeGreaterThanOrEqual(before);
   });
 });
