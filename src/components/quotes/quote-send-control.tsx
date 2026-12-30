@@ -35,6 +35,7 @@ export function QuoteSendControl({
   onPendingChange,
   onAcquireLock,
   onReleaseLock,
+  onReviewRequired,
 }: {
   quoteId: string;
   /** F1.2D.2A — this Quote's own `updatedAt` as the edit page rendered it; see sendQuoteAction's own doc comment for the full revision-token mechanism this closes (stale issuance after a concurrent edit/archive/reopen). */
@@ -71,6 +72,25 @@ export function QuoteSendControl({
    */
   onAcquireLock?: (kind: "save" | "issue") => boolean;
   onReleaseLock?: () => void;
+  /**
+   * F1.2D.2C independent review — fires on EVERY failure path here that
+   * is not a definite, content-unrelated rejection (rate limiting):
+   * sendQuoteAction rejecting outright (network loss — the real outcome
+   * unknown) and sendQuoteAction returning a controlled failure whose
+   * cause may be a concurrent content change (e.g. "conflict",
+   * "invalid_transition" after someone else's edit). Both previously
+   * called `router.refresh()` directly — safe in isolation (this
+   * control holds no field state of its own), but QuoteDraftPanel's
+   * sibling QuoteForm DOES hold mounted local field state that a prop
+   * refresh never resynchronizes (the exact F1.2D.2A mechanism). A
+   * refresh here silently advances the token this control's own next
+   * click would submit, from underneath a screen that may still be
+   * showing someone else's superseded content — the next plain click
+   * would then issue THAT unseen newer document. QuoteDraftPanel uses
+   * this callback to lock the whole panel down behind the EXISTING
+   * explicit-reload pattern instead of ever calling refresh itself.
+   */
+  onReviewRequired?: () => void;
 }) {
   const router = useRouter();
   const { showToast } = useToast();
@@ -96,24 +116,26 @@ export function QuoteSendControl({
       try {
         result = await sendQuoteAction(quoteId, expectedUpdatedAt);
       } catch {
-        // F1.2D.2C — mirrors QuoteForm's own identical catch, for the
-        // identical reason: sendQuoteAction rejected or threw instead of
-        // resolving with a controlled result (confirmed by reproduction
-        // to otherwise trip the nearest route error boundary). The real
-        // outcome is unknown — never assumed to be a failure, never
-        // retried automatically. router.refresh() is safe to call here
-        // specifically because this control holds no local editable
-        // field state of its own to corrupt (unlike QuoteForm's
-        // `conflict` branch, which deliberately never refreshes) — a
-        // genuine retry afterward is still protected by
-        // sendQuoteAction's own existing revision guard either way.
+        // F1.2D.2C independent review — sendQuoteAction rejected or
+        // threw instead of resolving with a controlled result (confirmed
+        // by reproduction to otherwise trip the nearest route error
+        // boundary). The real outcome is unknown — never assumed to be
+        // a failure, never retried automatically. Deliberately does NOT
+        // call router.refresh(): a refresh here would silently advance
+        // the token a bare next click submits, while QuoteForm's own
+        // mounted field state (a sibling under the same QuoteDraftPanel)
+        // stays exactly as it was — confirmed by direct reproduction to
+        // let an unreviewed second click issue whatever a concurrent
+        // Save had actually persisted, invisibly to this screen.
+        // onReviewRequired locks the whole panel behind the existing
+        // explicit-reload pattern instead.
         issueLockRef.current = false;
         onReleaseLock?.();
         showToast(
           "We couldn't confirm whether this quote was issued. Check the latest version before trying again.",
           "error",
         );
-        router.refresh();
+        onReviewRequired?.();
         return;
       }
       if (result.ok) {
@@ -126,6 +148,9 @@ export function QuoteSendControl({
         // never briefly become re-clickable on the outgoing Draft page
         // in the gap before that re-render actually lands (independent
         // review §4's own explicit "do not temporarily unlock" requirement).
+        // Safe here specifically because this is the genuinely
+        // successful path — the user is about to see the real, current,
+        // just-issued document, never a stale one.
         router.refresh();
         return;
       }
@@ -134,11 +159,18 @@ export function QuoteSendControl({
       if (result.reason === "rate_limited") {
         showToast(RATE_LIMIT_MESSAGE, "error");
       } else {
+        // F1.2D.2C independent review — this branch covers
+        // "invalid_transition" and "conflict" alike, and a "conflict"
+        // specifically means the Quote's own content changed
+        // concurrently (e.g. a colleague's Save) — exactly the same risk
+        // as the catch above, reached through a definite server response
+        // instead of a network failure. No router.refresh() here either;
+        // the same onReviewRequired lockdown applies.
         showToast(
           "This quote could not be issued — check its valid-until date, or it may have changed elsewhere.",
           "error",
         );
-        router.refresh();
+        onReviewRequired?.();
       }
     });
   }

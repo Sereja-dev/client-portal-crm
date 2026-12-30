@@ -1235,7 +1235,7 @@ test.describe("Edit / read-only branching and lifecycle", () => {
     }
   });
 
-  test("J. a failed Issue (an already-past valid-until date) restores full field interactivity", async ({ page }) => {
+  test("J. a failed Issue (an already-past valid-until date) locks the panel behind an explicit reload, rather than silently re-enabling on an unreviewed screen (F1.2D.2C independent review)", async ({ page }) => {
     const quote = await seedQuote({ validUntil: new Date("2000-01-01T00:00:00.000Z") });
     try {
       await page.goto(`/quotes/${quote.id}/edit`);
@@ -1244,9 +1244,18 @@ test.describe("Edit / read-only branching and lifecycle", () => {
       await expect(
         page.getByText("This quote could not be issued — check its valid-until date, or it may have changed elsewhere."),
       ).toBeVisible();
+      // F1.2D.2C independent review — "invalid_transition" also covers a
+      // genuinely concurrent status/content change, which the client
+      // cannot distinguish from this purely date-based failure; both are
+      // treated the same, conservative way: locked behind an explicit
+      // reload rather than silently re-enabled on a screen that was
+      // never actually re-verified against the server.
+      await expect(page.getByText("This quote's issuance could not be confirmed. Review the latest version before trying again.")).toBeVisible();
+      await expect(page.locator("#number")).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
+
+      await page.getByRole("button", { name: "Load latest version" }).click();
       await expect(page.locator("#number")).toBeEnabled();
-      await expect(page.getByRole("radio", { name: "Lead" })).toBeEnabled();
-      await expect(page.getByRole("button", { name: "Add line" })).toBeEnabled();
       await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
@@ -1340,7 +1349,7 @@ test.describe("Edit / read-only branching and lifecycle", () => {
     }
   });
 
-  test("F1.2D.2C — an aborted Issue request leaves the control usable again with operation-specific wording, and a retry is safely guarded", async ({ page }) => {
+  test("F1.2D.2C — an aborted Issue request locks the panel behind an explicit reload (never a bare re-click), and that reload shows the real, current state", async ({ page }) => {
     const quote = await seedQuote({});
     try {
       await page.goto(`/quotes/${quote.id}/edit`);
@@ -1358,16 +1367,305 @@ test.describe("Edit / read-only branching and lifecycle", () => {
       await issueButton.click();
 
       await expect(page.getByText("We couldn't confirm whether this quote was issued. Check the latest version before trying again.")).toBeVisible();
-      await expect(issueButton).toBeEnabled();
-      // The shared cross-component lock must also be released — Save
-      // stays usable too, not just this control's own button.
-      await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
+      // F1.2D.2C independent review — neither control re-enables on its
+      // own: the shared cross-component lock is released internally (so
+      // a future attempt is never blocked by a stale claim), but the
+      // whole panel stays locked behind the explicit-reload banner,
+      // since this form's own revision token was never actually
+      // refreshed and the screen was never re-reviewed.
+      await expect(issueButton).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
+      await expect(page.getByText("This quote's issuance could not be confirmed. Review the latest version before trying again.")).toBeVisible();
 
       await page.unroute(`**/quotes/${quote.id}/edit`);
-      await issueButton.click();
+      await page.getByRole("button", { name: "Load latest version" }).click();
+      await expect(page.getByRole("button", { name: "Issue quote" })).toBeEnabled();
+      await page.getByRole("button", { name: "Issue quote" }).click();
       await expect(page.getByText("Quote issued")).toBeVisible();
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("F1.2D.2C independent review — an aborted Issue must never let a bare second click issue a colleague's newer content while the screen still shows the stale one; the panel locks down behind the explicit reload instead", async ({
+    browser,
+    baseURL,
+  }) => {
+    const quote = await seedQuote({ title: "Original title" });
+    const contextA = await browser.newContext();
+    const contextB = await browser.newContext();
+    try {
+      await injectTestSession(contextA, fixtures.owner, baseURL!);
+      await injectTestSession(contextB, fixtures.owner, baseURL!);
+      const pageA = await contextA.newPage();
+      const pageB = await contextB.newPage();
+
+      // Staff A opens the Draft at revision V1 and never touches it again.
+      await pageA.goto(`/quotes/${quote.id}/edit`);
+      await expect(pageA.getByLabel("Title")).toHaveValue("Original title");
+
+      // Staff B, independently, changes the title and saves — V2.
+      await pageB.goto(`/quotes/${quote.id}/edit`);
+      await pageB.getByLabel("Title").fill("Staff B's real edit");
+      await pageB.getByRole("button", { name: "Save changes" }).click();
+      await expect(pageB).toHaveURL(/\/quotes(\?|$)/);
+
+      // Staff A's own Issue request is aborted before reaching the server.
+      let aborted = false;
+      await pageA.route(`**/quotes/${quote.id}/edit`, async (route) => {
+        if (route.request().method() === "POST" && !aborted) {
+          aborted = true;
+          await route.abort("failed");
+          return;
+        }
+        await route.continue();
+      });
+      await pageA.getByRole("button", { name: "Issue quote" }).click();
+      await expect(pageA.getByText("We couldn't confirm whether this quote was issued. Check the latest version before trying again.")).toBeVisible();
+
+      // The panel locks down behind the explicit-reload banner — never
+      // a bare re-click — and the screen still shows V1, never silently
+      // resynced to V2 behind the user's back.
+      await expect(pageA.getByText("This quote's issuance could not be confirmed. Review the latest version before trying again.")).toBeVisible();
+      await expect(pageA.getByRole("button", { name: "Issue quote" })).toBeDisabled();
+      await expect(pageA.getByRole("button", { name: "Save changes" })).toBeDisabled();
+      await expect(pageA.getByLabel("Title")).toBeDisabled();
+      await expect(pageA.getByLabel("Title")).toHaveValue("Original title");
+
+      // The only way forward is the explicit "Load latest version" —
+      // which genuinely reloads and shows Staff B's real content, rather
+      // than silently rebinding a fresh token to the stale screen.
+      await pageA.getByRole("button", { name: "Load latest version" }).click();
+      await expect(pageA.getByLabel("Title")).toHaveValue("Staff B's real edit");
+
+      const stillDraft = await dbQuery<{ status: string; title: string | null }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { status: true, title: true },
+      });
+      expect(stillDraft.status).toBe("DRAFT");
+      expect(stillDraft.title).toBe("Staff B's real edit");
+    } finally {
+      await contextA.close();
+      await contextB.close();
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("F1.2D.2C independent review — the same lockdown applies when Issue reaches the server and gets a genuine invalid_transition response (a real stale token, no network abort at all), not only on an aborted request", async ({
+    browser,
+    baseURL,
+  }) => {
+    const quote = await seedQuote({ title: "Original title" });
+    const contextA = await browser.newContext();
+    const contextB = await browser.newContext();
+    try {
+      await injectTestSession(contextA, fixtures.owner, baseURL!);
+      await injectTestSession(contextB, fixtures.owner, baseURL!);
+      const pageA = await contextA.newPage();
+      const pageB = await contextB.newPage();
+
+      await pageA.goto(`/quotes/${quote.id}/edit`);
+      await expect(pageA.getByLabel("Title")).toHaveValue("Original title");
+
+      await pageB.goto(`/quotes/${quote.id}/edit`);
+      await pageB.getByLabel("Title").fill("Staff B's real edit");
+      await pageB.getByRole("button", { name: "Save changes" }).click();
+      await expect(pageB).toHaveURL(/\/quotes(\?|$)/);
+
+      // No interception at all — this request genuinely reaches the
+      // server and sendQuoteAction's own guarded update genuinely
+      // matches zero rows, returning "invalid_transition" for real.
+      await pageA.getByRole("button", { name: "Issue quote" }).click();
+      await expect(pageA.getByText("This quote could not be issued — check its valid-until date, or it may have changed elsewhere.")).toBeVisible();
+
+      await expect(pageA.getByText("This quote's issuance could not be confirmed. Review the latest version before trying again.")).toBeVisible();
+      await expect(pageA.getByRole("button", { name: "Issue quote" })).toBeDisabled();
+      await expect(pageA.getByLabel("Title")).toHaveValue("Original title");
+
+      const stillDraft = await dbQuery<{ status: string }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { status: true },
+      });
+      expect(stillDraft.status).toBe("DRAFT");
+    } finally {
+      await contextA.close();
+      await contextB.close();
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  /**
+   * F1.2D.2C §3 — the distinct case from the route.abort() tests above:
+   * the real server genuinely receives and commits the mutation
+   * (forwarded via route.fetch(), awaited to completion), and only the
+   * RESPONSE delivery back to the browser is then lost (route.abort()
+   * after the fetch, never route.fulfill()). The browser-side code path
+   * is identical either way (the awaited action call rejects), but the
+   * actual server-side outcome differs completely — this is what
+   * genuinely exercises "committed, but outcome unknown to the client"
+   * rather than "never reached the server at all".
+   */
+  test("A. a Draft Save: the server genuinely commits, only the response is lost — no duplicate Activity, correct persisted content, safe recovery", async ({ page }) => {
+    const quote = await seedQuote({ title: "Original title" });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      let handled = false;
+      await page.route(`**/quotes/${quote.id}/edit`, async (route) => {
+        if (route.request().method() === "POST" && !handled) {
+          handled = true;
+          await route.fetch(); // forwards to the real server and waits for it to actually commit
+          await route.abort("failed"); // the response itself never reaches the browser
+          return;
+        }
+        await route.continue();
+      });
+
+      await page.getByLabel("Title").fill("Genuinely saved, response lost");
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(page.getByText("We couldn't confirm whether your changes were saved. Check the latest version before trying again.")).toBeVisible();
+
+      // The real, server-committed outcome — verified directly, not
+      // inferred from the (deliberately non-committal) UI message.
+      const stored = await dbQuery<{ title: string | null }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { title: true },
+      });
+      expect(stored.title).toBe("Genuinely saved, response lost");
+
+      const updatedCount = await dbQuery<number>("activity", "count", {
+        where: { entityType: "QUOTE", entityId: quote.id, action: "UPDATED" },
+      });
+      expect(updatedCount).toBe(1); // exactly the one real commit, never a duplicate
+
+      // Safe recovery: the form stays usable, but a bare retry is
+      // correctly rejected as a conflict, not silently re-applied. The
+      // lost-response commit itself already advanced the row's real
+      // revision — the ambiguous-catch deliberately never refreshes
+      // this form's own stale token (mirroring the F1.2D.2A `conflict`
+      // reasoning exactly), so the retry's now-stale token matches zero
+      // rows server-side, regardless of its content being identical to
+      // what already committed. This is the guard working as intended,
+      // not a defect: it never silently re-applies a write that already
+      // landed, and never claims success for one that did not happen.
+      await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(
+        page.getByText("This quote has changed since you opened it. Review the latest version before continuing."),
+      ).toBeVisible();
+
+      const finalUpdatedCount = await dbQuery<number>("activity", "count", {
+        where: { entityType: "QUOTE", entityId: quote.id, action: "UPDATED" },
+      });
+      expect(finalUpdatedCount).toBe(1); // the one genuine commit — the rejected retry never wrote anything
+
+      // The explicit reload is still the correct, available way forward.
+      await page.getByRole("button", { name: "Load latest version" }).click();
+      await expect(page.getByLabel("Title")).toHaveValue("Genuinely saved, response lost");
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("B. Issue: the server genuinely commits DRAFT->SENT, only the response is lost — no duplicate Activity, correct recipient snapshot, locked behind explicit reload rather than a silent retry", async ({ page }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      let handled = false;
+      await page.route(`**/quotes/${quote.id}/edit`, async (route) => {
+        if (route.request().method() === "POST" && !handled) {
+          handled = true;
+          await route.fetch();
+          await route.abort("failed");
+          return;
+        }
+        await route.continue();
+      });
+
+      await page.getByRole("button", { name: "Issue quote" }).click();
+      await expect(page.getByText("We couldn't confirm whether this quote was issued. Check the latest version before trying again.")).toBeVisible();
+
+      const stored = await dbQuery<{ status: string; recipientName: string | null }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { status: true, recipientName: true },
+      });
+      expect(stored.status).toBe("SENT"); // genuinely committed server-side
+      expect(stored.recipientName).toBe(fixtures.clientA.name);
+
+      const statusChangedCount = await dbQuery<number>("activity", "count", {
+        where: { entityType: "QUOTE", entityId: quote.id, action: "STATUS_CHANGED" },
+      });
+      expect(statusChangedCount).toBe(1);
+
+      // Locked down behind the explicit reload — never a silent retry
+      // that could re-attempt an already-committed issuance.
+      await expect(page.getByText("This quote's issuance could not be confirmed. Review the latest version before trying again.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Issue quote" })).toBeDisabled();
+
+      await page.getByRole("button", { name: "Load latest version" }).click();
+      // The reload shows the real, current, already-Issued state — not
+      // a stale Draft inviting a second Issue attempt.
+      await expect(page.getByRole("button", { name: "Issue quote" })).toHaveCount(0);
+      await expect(page.getByText("Issued", { exact: true })).toBeVisible();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("C. new Quote creation: the server genuinely commits, only the response is lost — exactly one Quote row exists, and a retry with the same number is safely rejected rather than creating a second record", async ({
+    page,
+  }) => {
+    const number = `E2E-Q-LOSTRESPONSE-${fixtures.runId}`;
+    try {
+      await page.goto("/quotes/new");
+      await page.getByLabel("Quote number").fill(number);
+      await page.getByRole("radio", { name: "Client" }).check();
+      await selectSearchableOption(page, "Select client", fixtures.clientA.name, fixtures.clientA.name);
+      await page.getByLabel("Issue date").fill("2026-06-01");
+      const row = page.getByRole("group", { name: "Line item 1" });
+      await row.getByLabel("Description").fill("Design work");
+      await row.getByLabel("Qty").fill("1");
+      await row.getByLabel("Unit price").fill("25.00");
+
+      let handled = false;
+      await page.route("**/quotes/new", async (route) => {
+        if (route.request().method() === "POST" && !handled) {
+          handled = true;
+          await route.fetch(); // the real createQuoteAction genuinely runs and commits
+          await route.abort("failed");
+          return;
+        }
+        await route.continue();
+      });
+
+      await page.getByRole("button", { name: "Create quote" }).click();
+      await expect(page.getByText("We couldn't confirm whether your changes were saved. Check the latest version before trying again.")).toBeVisible();
+
+      // Exactly one row — createQuoteAction's own transaction genuinely
+      // committed exactly once, confirmed directly against the database,
+      // never inferred from the client's own (deliberately non-committal)
+      // message.
+      const createdCount = await dbQuery<number>("quote", "count", { where: { number } });
+      expect(createdCount).toBe(1);
+      const created = await dbQuery<{ id: string }>("quote", "findFirstOrThrow", { where: { number } });
+      const createdActivityCount = await dbQuery<number>("activity", "count", {
+        where: { entityType: "QUOTE", action: "CREATED", entityId: created.id },
+      });
+      expect(createdActivityCount).toBe(1);
+
+      // Explicitly inspecting the retry case §3 calls out: creation has
+      // NO revision token at all (there is no prior row to compare
+      // against), so the protection here is structurally different from
+      // Save/Issue — it is Quote.number's own @@unique([organizationId,
+      // number]) constraint, not an expectedUpdatedAt guard. A bare
+      // retry, with the same number still filled in (fields are
+      // preserved, never cleared, on this ambiguous outcome), is
+      // rejected by that constraint rather than creating a second row.
+      await page.getByRole("button", { name: "Create quote" }).click();
+      await expect(page.getByText("A quote with this number already exists.")).toBeVisible();
+      const countAfterRetry = await dbQuery<number>("quote", "count", { where: { number } });
+      expect(countAfterRetry).toBe(1); // still exactly one — the retry never duplicated it
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { number } });
     }
   });
 

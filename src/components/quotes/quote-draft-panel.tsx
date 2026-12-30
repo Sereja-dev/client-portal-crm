@@ -1,6 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { ConfirmDialog, type ConfirmDialogHandle } from "@/components/ui/confirm-dialog";
 import { QuoteForm, type QuoteFormDefaults, type QuoteTargetOption } from "./quote-form";
 import { QuoteSendControl } from "./quote-send-control";
 import type { CreateQuoteResult, UpdateQuoteResult } from "@/app/(dashboard)/quotes/actions";
@@ -69,6 +71,25 @@ import type { QuoteWritableInput } from "@/lib/validation/quote";
  * no timing dependency. A plain per-mount ref, not a global lock: it
  * lives and dies with this one panel instance, exactly like `dirty`/
  * `formPending`/`issuePending` already do.
+ *
+ * F1.2D.2C independent review — `issueReviewRequired` closes a defect
+ * confirmed by direct reproduction: QuoteSendControl's own failure
+ * paths used to call `router.refresh()` directly, reasoning that the
+ * control itself holds no local field state to corrupt — true in
+ * isolation, but QuoteForm (this panel's OTHER child, mounted right
+ * alongside it) DOES hold local field state that a prop refresh never
+ * resynchronizes (the same mechanism QuoteForm's own `conflict` state
+ * was built to guard against). A refresh there silently advanced the
+ * token QuoteSendControl's own next plain click would submit, while
+ * the screen kept showing whatever QuoteForm's local state already
+ * held — reproduced directly: a colleague's real, saved edit got
+ * issued by a second, entirely unreviewed click. QuoteSendControl now
+ * never refreshes on any failure path; it reports here instead, and
+ * this panel locks BOTH controls down behind the exact same
+ * explicit-reload pattern QuoteForm's own `conflict` banner already
+ * uses — reusing `dirty` for the identical discard-warning decision —
+ * so neither Save nor Issue can run again until a genuine full reload
+ * has shown the user the document they are actually about to act on.
  */
 export function QuoteDraftPanel({
   quoteId,
@@ -101,7 +122,9 @@ export function QuoteDraftPanel({
   // allowed to run on it either until the explicit "Load latest
   // version" reload resolves it.
   const [saveConflict, setSaveConflict] = useState(false);
+  const [issueReviewRequired, setIssueReviewRequired] = useState(false);
   const operationLockRef = useRef<"save" | "issue" | null>(null);
+  const reloadConfirmRef = useRef<ConfirmDialogHandle>(null);
 
   function acquireLock(kind: "save" | "issue"): boolean {
     if (operationLockRef.current !== null) return false;
@@ -110,6 +133,21 @@ export function QuoteDraftPanel({
   }
   function releaseLock() {
     operationLockRef.current = null;
+  }
+
+  /**
+   * F1.2D.2C independent review — the explicit, user-initiated way out
+   * of `issueReviewRequired`, mirroring QuoteForm's own identical
+   * `loadLatestVersion` exactly: a genuine full document reload (never
+   * `router.refresh()`), warning first if `dirty` since this discards
+   * any unsaved local edit.
+   */
+  function loadLatestVersion() {
+    if (dirty) {
+      reloadConfirmRef.current?.open();
+      return;
+    }
+    window.location.reload();
   }
 
   return (
@@ -127,7 +165,7 @@ export function QuoteDraftPanel({
         onDirtyChange={() => setDirty(true)}
         onPendingChange={setFormPending}
         onConflictChange={setSaveConflict}
-        disabled={issuePending}
+        disabled={issuePending || issueReviewRequired}
         onAcquireLock={acquireLock}
         onReleaseLock={releaseLock}
       />
@@ -135,10 +173,27 @@ export function QuoteDraftPanel({
         quoteId={quoteId}
         expectedUpdatedAt={expectedUpdatedAt}
         recipientType={recipientType}
-        disabled={dirty || formPending || saveConflict}
+        disabled={dirty || formPending || saveConflict || issueReviewRequired}
         onPendingChange={setIssuePending}
         onAcquireLock={acquireLock}
         onReleaseLock={releaseLock}
+        onReviewRequired={() => setIssueReviewRequired(true)}
+      />
+      {issueReviewRequired && (
+        <div className="border-danger bg-danger-subtle text-danger mt-4 rounded-md border px-4 py-3 text-sm" role="alert">
+          <p>This quote&apos;s issuance could not be confirmed. Review the latest version before trying again.</p>
+          <Button type="button" variant="secondary" className="mt-3" onClick={loadLatestVersion}>
+            Load latest version
+          </Button>
+        </div>
+      )}
+      <ConfirmDialog
+        ref={reloadConfirmRef}
+        title="Discard unsaved changes?"
+        description="Loading the latest version will discard the changes you've typed here. This cannot be undone."
+        confirmLabel="Discard and load latest"
+        destructive
+        onConfirm={() => window.location.reload()}
       />
     </>
   );
