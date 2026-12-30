@@ -414,6 +414,19 @@ describe("formatActivity — Quote events (F1.2D.2 follow-up)", () => {
     expect(result.actionLabel).toBe("Activity recorded");
   });
 
+  // F1.2D.2 final pre-push verification — a genuinely corrupted/historical
+  // Activity row whose from/to happens to collide with an
+  // Object.prototype member name must still render a plain string
+  // detail line, never a function/object leaking into the UI (see
+  // formatQuoteStatusLabel's own "Object.prototype collision safety"
+  // tests in quote-status-label.test.ts for the underlying fix).
+  it("STATUS_CHANGED with from/to colliding with Object.prototype member names still renders a safe string, never a function or object", () => {
+    const result = activity("QUOTE", "STATUS_CHANGED", { from: "constructor", to: "toString" });
+    expect(result.detailLines).toHaveLength(1);
+    expect(typeof result.detailLines[0]).toBe("string");
+    expect(result.detailLines[0]).toBe("Constructor → Tostring");
+  });
+
   it("an unrecognized action within QUOTE falls back safely, never throws", () => {
     // FILE_UPLOADED is a real ActivityAction value, just never one QUOTE
     // actually produces — confirms the shared fallback path (not a

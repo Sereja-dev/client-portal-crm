@@ -1,6 +1,6 @@
 "use client";
 
-import { useTransition } from "react";
+import { useEffect, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/toast/toast-provider";
@@ -31,9 +31,21 @@ export function QuoteSendControl({
   quoteId,
   disabled = false,
   recipientType,
+  onPendingChange,
 }: {
   quoteId: string;
   disabled?: boolean;
+  /**
+   * F1.2D.2 follow-up — reports this control's own in-flight state up to
+   * QuoteDraftPanel, so it can disable QuoteForm's own Save button while
+   * an issue request is outstanding (closing the one single-session
+   * window where a Save already in flight — or about to be sent — could
+   * interleave with sendQuoteAction's own DRAFT->SENT transaction on the
+   * same row; see QuoteDraftPanel's own header comment). Never used to
+   * gate this control itself — `disabled || pending` below already does
+   * that, unchanged.
+   */
+  onPendingChange?: (pending: boolean) => void;
   /**
    * Whether this Quote's own stored target is a Client or a Lead —
    * already available to every caller from the same Quote row it reads
@@ -51,6 +63,10 @@ export function QuoteSendControl({
   const router = useRouter();
   const { showToast } = useToast();
   const [pending, startTransition] = useTransition();
+
+  useEffect(() => {
+    onPendingChange?.(pending);
+  }, [pending, onPendingChange]);
 
   function run() {
     startTransition(async () => {

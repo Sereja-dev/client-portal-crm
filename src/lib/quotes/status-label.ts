@@ -13,12 +13,24 @@ import { formatStatusLabel } from "@/lib/format";
  *
  * Accepts a plain `string` (not narrowed to QuoteStatusValue) so it can
  * be safely applied at metadata-driven call sites (Activity formatter),
- * not just at typed badge call sites.
+ * not just at typed badge call sites — including a genuinely malformed
+ * or historical value, which must never crash or return anything but a
+ * string.
+ *
+ * F1.2D.2 follow-up — a plain object-literal lookup (`OVERRIDES[status]`)
+ * is unsafe for an arbitrary string key: `"constructor"`, `"toString"`,
+ * `"__proto__"`, and `"hasOwnProperty"` each resolve through the
+ * prototype chain to the corresponding Object.prototype member (a
+ * function, or for `"__proto__"` an object) rather than `undefined`,
+ * so `?? formatStatusLabel(status)` never runs for them — confirmed
+ * directly: the lookup returned a function (or object) instead of a
+ * string for all four. A direct equality check against the one real
+ * override key sidesteps the prototype chain entirely — no lookup
+ * object, no inherited property, ever. formatStatusLabel() itself is
+ * already safe for any string input (it only calls string methods on
+ * `status`, never an object lookup), so it is a safe, unconditional
+ * fallback for every other value including these four.
  */
-const QUOTE_STATUS_LABEL_OVERRIDES: Readonly<Partial<Record<string, string>>> = {
-  SENT: "Issued",
-};
-
 export function formatQuoteStatusLabel(status: string): string {
-  return QUOTE_STATUS_LABEL_OVERRIDES[status] ?? formatStatusLabel(status);
+  return status === "SENT" ? "Issued" : formatStatusLabel(status);
 }

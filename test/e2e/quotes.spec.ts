@@ -396,6 +396,26 @@ test.describe("Edit / read-only branching and lifecycle", () => {
       // the persisted edit was issued, not a stale snapshot.
       await expect(page.getByText("$20.00").first()).toBeVisible();
       await expect(page.getByText("$10.00")).toHaveCount(0);
+
+      // Direct, isolated database verification — never relying solely
+      // on whole-page text matches, which could in principle pass by
+      // coincidence (the same digits appearing elsewhere on the page).
+      const persisted = await dbQuery<{
+        id: string;
+        status: string;
+        total: string;
+        recipientName: string | null;
+        items: { unitPrice: string }[];
+      }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { id: true, status: true, total: true, recipientName: true, items: { select: { unitPrice: true } } },
+      });
+      expect(persisted.id).toBe(quote.id);
+      expect(persisted.status).toBe("SENT");
+      expect(persisted.total).toBe("20");
+      expect(persisted.items).toHaveLength(1);
+      expect(persisted.items[0].unitPrice).toBe("20");
+      expect(persisted.recipientName).toBe(fixtures.clientA.name);
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
     }
@@ -425,6 +445,110 @@ test.describe("Edit / read-only branching and lifecycle", () => {
       await expect(issueButton).toBeDisabled();
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: { in: [quote.id, other.id] } } });
+    }
+  });
+
+  test("F1.2D.2 follow-up — while an Issue quote request is outstanding, Save changes is disabled (a real held Server Action request, not a sleep)", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+
+      // Holds open the very first POST (Issue's own sendQuoteAction
+      // call) until this test explicitly releases it — a deterministic
+      // network hold, never an arbitrary sleep. Every later POST (if
+      // any) passes through untouched.
+      let releaseFirstPost: (() => void) | undefined;
+      const firstPostHeld = new Promise<void>((resolve) => {
+        releaseFirstPost = resolve;
+      });
+      let firstPostSeen = false;
+      await page.route(`**/quotes/${quote.id}/edit`, async (route) => {
+        if (route.request().method() === "POST" && !firstPostSeen) {
+          firstPostSeen = true;
+          await firstPostHeld;
+        }
+        await route.continue();
+      });
+
+      const issueButton = page.getByRole("button", { name: "Issue quote" });
+      const saveButton = page.getByRole("button", { name: "Save changes" });
+      await expect(issueButton).toBeEnabled();
+      await expect(saveButton).toBeEnabled();
+
+      await issueButton.click();
+      // The request is held open server-side, but React's own pending
+      // state already flipped true the instant the transition started —
+      // Playwright's auto-retrying assertion below waits for that real
+      // state, not a fixed delay.
+      await expect(saveButton).toBeDisabled();
+      await expect(issueButton).toBeDisabled();
+
+      releaseFirstPost?.();
+      await expect(page.getByText("Quote issued")).toBeVisible();
+      // The page is now the SENT-live (read-only) view — no stray
+      // enabled-but-meaningless Save/Issue controls left over.
+      await expect(page.getByRole("button", { name: "Save changes" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Issue quote" })).toHaveCount(0);
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("F1.2D.2 follow-up — clicking Save changes (even on an unchanged, clean form) disables Issue quote for the duration of that request", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+
+      let releaseFirstPost: (() => void) | undefined;
+      const firstPostHeld = new Promise<void>((resolve) => {
+        releaseFirstPost = resolve;
+      });
+      let firstPostSeen = false;
+      await page.route(`**/quotes/${quote.id}/edit`, async (route) => {
+        if (route.request().method() === "POST" && !firstPostSeen) {
+          firstPostSeen = true;
+          await firstPostHeld;
+        }
+        await route.continue();
+      });
+
+      const issueButton = page.getByRole("button", { name: "Issue quote" });
+      // The button's own accessible name switches to "Saving…" once
+      // pending (pendingLabel) — matched by regex so the same locator
+      // still resolves after the click below.
+      const saveButton = page.getByRole("button", { name: /^Save changes$|^Saving…$/ });
+      await expect(saveButton).toHaveText("Save changes");
+      await expect(issueButton).toBeEnabled();
+
+      // A no-op save — the form is still pristine, never edited.
+      // handleSubmit's own dismissErrors() call (which onDirtyChange now
+      // also routes through) fires synchronously before the Server
+      // Action call even starts, so `dirty` itself flips true the
+      // instant Save is clicked, independent of QuoteDraftPanel's own
+      // separate `formPending` wiring — this proves the real,
+      // already-reachable end-to-end behavior (Issue is never clickable
+      // while any Save attempt, successful or not, is outstanding), not
+      // merely one specific code path producing it.
+      await saveButton.click();
+      await expect(issueButton).toBeDisabled();
+      await expect(saveButton).toBeDisabled();
+      await expect(saveButton).toHaveText("Saving…");
+
+      releaseFirstPost?.();
+      await expect(page.getByText("Quote updated")).toBeVisible();
+      await expect(page).toHaveURL(/\/quotes(\?|$)/);
+
+      const stored = await dbQuery<{ status: string }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { status: true },
+      });
+      expect(stored.status).toBe("DRAFT");
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
     }
   });
 

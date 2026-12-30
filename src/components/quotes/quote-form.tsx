@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -165,6 +165,8 @@ export function QuoteForm({
   pendingLabel = "Saving…",
   successToast,
   onDirtyChange,
+  onPendingChange,
+  disabled: externalDisabled = false,
 }: {
   action: (input: QuoteWritableInput) => Promise<CreateQuoteResult | UpdateQuoteResult>;
   leads: QuoteTargetOption[];
@@ -207,10 +209,31 @@ export function QuoteForm({
    * issue a stale version while unsaved edits are still showing.
    */
   onDirtyChange?: () => void;
+  /**
+   * F1.2D.2 follow-up — reports this form's own save-in-flight state up
+   * to QuoteDraftPanel, mirroring QuoteSendControl's own identical
+   * reporting, so the two mutating operations on this Quote can be made
+   * mutually exclusive at the UI level (see QuoteDraftPanel's own header
+   * comment for the race this closes).
+   */
+  onPendingChange?: (pending: boolean) => void;
+  /**
+   * F1.2D.2 follow-up — an externally-supplied disable, additive to this
+   * form's own internal `pending`: QuoteDraftPanel sets this true while
+   * an Issue-quote request is outstanding, so Save changes can't be
+   * clicked mid-issuance. Optional and defaulted to false so every other
+   * existing caller (new/page.tsx, duplicate/page.tsx, QuoteSentPanel)
+   * is unaffected.
+   */
+  disabled?: boolean;
 }) {
   const router = useRouter();
   const { showToast } = useToast();
   const [pending, startTransition] = useTransition();
+
+  useEffect(() => {
+    onPendingChange?.(pending);
+  }, [pending, onPendingChange]);
 
   const [fieldErrors, setFieldErrors] = useState<QuoteFieldErrors>({});
   const [itemErrors, setItemErrors] = useState<QuoteItemErrors>({});
@@ -742,7 +765,7 @@ export function QuoteForm({
           applied locally here (no shared component extraction).
         */}
         <div className="border-border-default bg-surface sticky bottom-4 z-10 mt-4 flex gap-3 rounded-lg border p-4 shadow-lg md:static md:z-auto md:mt-0 md:rounded-none md:border-0 md:bg-transparent md:p-0 md:pt-2 md:shadow-none">
-          <Button type="submit" loading={pending} disabled={pending}>
+          <Button type="submit" loading={pending} disabled={pending || externalDisabled}>
             {pending ? pendingLabel : submitLabel}
           </Button>
         </div>

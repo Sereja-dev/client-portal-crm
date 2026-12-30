@@ -25,6 +25,37 @@ import type { QuoteWritableInput } from "@/lib/validation/quote";
  * still shows the unsaved, never-issued edit. Wiring `dirty` here closes
  * that gap without touching sendQuoteAction, the persisted SENT enum, or
  * any lifecycle guard.
+ *
+ * `issuePending`/`formPending` close a second, narrower gap: Save and
+ * Issue are two independent Server Action calls that can otherwise be
+ * dispatched back-to-back from the same mount (click Issue on a clean
+ * form, then — while that request is still outstanding — click Save
+ * before Issue resolves). updateQuoteAction's own final write re-applies
+ * `status: "DRAFT"` only when ITS OWN start-of-transaction read saw SENT
+ * (`wasSent`) — it does not re-check status at write time — so if
+ * sendQuoteAction's DRAFT->SENT transaction commits in between
+ * updateQuoteAction's read and write, the row ends up SENT (from Issue)
+ * with Save's own, separately-submitted content fields layered on top,
+ * and neither one's own "could not be..." error path ever fires to
+ * surface that interleaving.
+ *
+ * `issuePending` fed into QuoteForm's own new `disabled` prop is the
+ * load-bearing half of this: nothing else stops Save from being clicked
+ * while Issue is outstanding. `formPending` fed into QuoteSendControl's
+ * `disabled` is deliberate defense-in-depth, not strictly load-bearing
+ * today — QuoteForm's handleSubmit already calls dismissErrors()
+ * synchronously on every submit attempt (onDirtyChange routes through
+ * the same call), so `dirty` itself already flips true, and therefore
+ * already disables Issue, the instant Save is clicked, before
+ * `formPending` even has a chance to. Keeping `formPending` here too
+ * means this direction stays correct even if that eager-dismissErrors()
+ * timing ever changes. Making the two buttons mutually exclusive at the
+ * UI level closes the single-session path to this race without touching
+ * either Server Action's own transaction or guard logic — see this
+ * task's own follow-up report for why the deeper, multi-session version
+ * of this race (two different sessions, not just two buttons in one
+ * mount) is a server-side optimistic-concurrency gap outside what a
+ * client-only change can close.
  */
 export function QuoteDraftPanel({
   quoteId,
@@ -46,6 +77,8 @@ export function QuoteDraftPanel({
   companyDisplayName?: string;
 }) {
   const [dirty, setDirty] = useState(false);
+  const [formPending, setFormPending] = useState(false);
+  const [issuePending, setIssuePending] = useState(false);
 
   return (
     <>
@@ -60,8 +93,15 @@ export function QuoteDraftPanel({
         pendingLabel="Saving…"
         successToast="Quote updated"
         onDirtyChange={() => setDirty(true)}
+        onPendingChange={setFormPending}
+        disabled={issuePending}
       />
-      <QuoteSendControl quoteId={quoteId} recipientType={recipientType} disabled={dirty} />
+      <QuoteSendControl
+        quoteId={quoteId}
+        recipientType={recipientType}
+        disabled={dirty || formPending}
+        onPendingChange={setIssuePending}
+      />
     </>
   );
 }
