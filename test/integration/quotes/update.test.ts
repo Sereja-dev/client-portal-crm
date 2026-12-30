@@ -266,6 +266,30 @@ describe("updateQuoteAction", () => {
     expect(quote.title).not.toBe("Should never apply");
   });
 
+  it("F1.2D.2A follow-up — revision-boundary values (Date's own actual max/min representable instants, both now outside the safe accepted domain) are rejected safely through the real action, with no thrown exception and no write", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    // The exact values this task's own review flagged: Date's own true
+    // maximum (which would overflow nextRevision's own +1ms arithmetic)
+    // and Date's own true minimum (far below PostgreSQL's real minimum
+    // timestamp) — both canonical, round-tripping ISO strings, rejected
+    // only by the narrower safe-domain check, never by malformed syntax.
+    const boundaryValues = ["+275760-09-13T00:00:00.000Z", "-271821-04-20T00:00:00.000Z"];
+    for (const boundary of boundaryValues) {
+      // Round-trips cleanly on its own — confirms this is exercising the
+      // domain check specifically, not a parsing failure.
+      expect(new Date(boundary).toISOString()).toBe(boundary);
+      const result = await updateQuoteAction(created.quoteId, boundary, baseInput({ clientId: fixtures.clientA.id, title: "Should never apply" }));
+      expect(result).toEqual({ ok: false, reason: "conflict" });
+    }
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.title).not.toBe("Should never apply");
+  });
+
   // Deliberately the LAST test in this file — see create.test.ts's own
   // comment on this same ordering discipline: a genuine, real Postgres
   // unique-constraint violation mid-transaction (even one this action

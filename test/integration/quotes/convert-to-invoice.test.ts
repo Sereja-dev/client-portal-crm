@@ -230,21 +230,39 @@ describe("convertQuoteToInvoiceAction", () => {
     expect(currentlyEligible.updatedAt.getTime()).not.toBe(staleToken.getTime());
 
     const invoiceCountBefore = await prisma.invoice.count({ where: { organizationId: fixtures.orgA.id } });
-    const activityCountBefore = await prisma.activity.count({ where: { entityType: "QUOTE", entityId: quoteId, action: "CONVERTED" } });
+    const lineItemCountBefore = await prisma.invoiceLineItem.count({ where: { invoice: { organizationId: fixtures.orgA.id } } });
+    const convertedActivityCountBefore = await prisma.activity.count({ where: { entityType: "QUOTE", entityId: quoteId, action: "CONVERTED" } });
+    const invoiceCreatedActivityCountBefore = await prisma.activity.count({ where: { entityType: "INVOICE", action: "CREATED" } });
 
     const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, staleToken.toISOString());
     expect(result).toEqual({ ok: false, reason: "invalid_transition" });
 
-    // No Invoice, no InvoiceLineItem, no convertedInvoiceId link, no
-    // CONVERTED Activity, and no numbering side effect survive the
-    // rolled-back transaction.
+    // F1.2D.2A follow-up (second review) — every claim below is now a
+    // direct assertion, not inferred from the Invoice-row count alone
+    // (an earlier version of this test's own comment overclaimed
+    // InvoiceLineItem/numbering evidence it never actually asserted).
+    // No Invoice, no InvoiceLineItem, no convertedInvoiceId link, and no
+    // Activity row of either kind the real conversion path would have
+    // written survive the rolled-back transaction.
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
     expect(quote.convertedInvoiceId).toBeNull();
     expect(quote.status).toBe("APPROVED");
     const invoiceCountAfter = await prisma.invoice.count({ where: { organizationId: fixtures.orgA.id } });
     expect(invoiceCountAfter).toBe(invoiceCountBefore);
-    const activityCountAfter = await prisma.activity.count({ where: { entityType: "QUOTE", entityId: quoteId, action: "CONVERTED" } });
-    expect(activityCountAfter).toBe(activityCountBefore);
+    const lineItemCountAfter = await prisma.invoiceLineItem.count({ where: { invoice: { organizationId: fixtures.orgA.id } } });
+    expect(lineItemCountAfter).toBe(lineItemCountBefore);
+    const convertedActivityCountAfter = await prisma.activity.count({ where: { entityType: "QUOTE", entityId: quoteId, action: "CONVERTED" } });
+    expect(convertedActivityCountAfter).toBe(convertedActivityCountBefore);
+    const invoiceCreatedActivityCountAfter = await prisma.activity.count({ where: { entityType: "INVOICE", action: "CREATED" } });
+    expect(invoiceCreatedActivityCountAfter).toBe(invoiceCreatedActivityCountBefore);
+    // No persistent numbering side effect: this app's own Invoice
+    // numbering is entirely user-supplied (never an auto-incrementing
+    // sequence of any kind — confirmed by reading
+    // convertQuoteToInvoiceAction's own header comment and its literal
+    // `invoiceNumber` parameter), so there is no separate counter state
+    // for a rolled-back attempt to have advanced in the first place;
+    // the Invoice-row-count assertion above is already the complete
+    // check for this path, not merely a proxy for it.
 
     // The Quote is still genuinely convertible — a FRESH token succeeds
     // normally, proving this was purely a revision rejection, not some

@@ -658,6 +658,94 @@ test.describe("Edit / read-only branching and lifecycle", () => {
     }
   });
 
+  test("F1.2D.2A follow-up — durable real-browser regression: two independent browser contexts (Staff A and Staff B), both using the real application UI throughout, reproduce the full conflict-recovery sequence end to end", async ({
+    browser,
+    baseURL,
+  }) => {
+    const quote = await seedQuote({ title: "Original title" });
+    const contextA = await browser.newContext();
+    const contextB = await browser.newContext();
+    try {
+      await injectTestSession(contextA, fixtures.owner, baseURL!);
+      await injectTestSession(contextB, fixtures.owner, baseURL!);
+      const pageA = await contextA.newPage();
+      const pageB = await contextB.newPage();
+
+      // Both open the same persisted DRAFT.
+      await pageA.goto(`/quotes/${quote.id}/edit`);
+      await pageB.goto(`/quotes/${quote.id}/edit`);
+
+      // Staff A edits an amount, without saving.
+      const rowA = pageA.getByRole("group", { name: "Line item 1" });
+      await rowA.getByLabel("Unit price").fill("42.00");
+
+      // Staff B changes a DIFFERENT field, through the real application
+      // UI (not dbQuery), and saves.
+      await pageB.getByLabel("Title").fill("Staff B's real UI edit");
+      await pageB.getByRole("button", { name: "Save changes" }).click();
+      await expect(pageB).toHaveURL(/\/quotes(\?|$)/);
+
+      // Staff A submits the now-stale form.
+      await pageA.getByRole("button", { name: "Save changes" }).click();
+      await expect(
+        pageA.getByText("This quote was changed by someone else. Your unsaved changes are still here. Review the latest version before continuing."),
+      ).toBeVisible();
+
+      // Persistent conflict state: repeated Save, keyboard Enter, and
+      // Issue all fail to overwrite the newer document.
+      const saveButtonA = pageA.getByRole("button", { name: /^Save changes$|^Saving…$/ });
+      const issueButtonA = pageA.getByRole("button", { name: "Issue quote" });
+      await expect(saveButtonA).toBeDisabled();
+      await expect(issueButtonA).toBeDisabled();
+      await rowA.getByLabel("Unit price").press("Enter");
+      await expect(
+        pageA.getByText("This quote was changed by someone else. Your unsaved changes are still here. Review the latest version before continuing."),
+      ).toBeVisible();
+
+      const afterAttempts = await dbQuery<{ title: string | null; items: { unitPrice: string }[] }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { title: true, items: { select: { unitPrice: true } } },
+      });
+      expect(afterAttempts.title).toBe("Staff B's real UI edit");
+      expect(afterAttempts.items[0].unitPrice).toBe("10");
+
+      // Staff A's own original local value is still visible, untouched.
+      await expect(rowA.getByLabel("Unit price")).toHaveValue("42.00");
+
+      // Cancelling the discard dialog retains Staff A's own edit.
+      await pageA.getByRole("button", { name: "Load latest version" }).click();
+      await expect(pageA.getByRole("heading", { name: "Discard unsaved changes?" })).toBeVisible();
+      await pageA.getByRole("button", { name: "Cancel" }).click();
+      await expect(rowA.getByLabel("Unit price")).toHaveValue("42.00");
+      await expect(saveButtonA).toBeDisabled(); // still in conflict — cancelling the dialog does not resolve it
+
+      // Explicitly loading the latest version restores Staff B's actual
+      // persisted values and their corresponding revision.
+      await pageA.getByRole("button", { name: "Load latest version" }).click();
+      await pageA.getByRole("button", { name: "Discard and load latest" }).click();
+      await expect(pageA.getByLabel("Title")).toHaveValue("Staff B's real UI edit");
+      await expect(rowA.getByLabel("Unit price")).toHaveValue("10");
+      await expect(pageA.getByRole("button", { name: "Issue quote" })).toBeEnabled();
+
+      // A subsequent, intentional edit and Save now succeeds, against
+      // the fresh revision this reload just picked up.
+      await rowA.getByLabel("Unit price").fill("77.00");
+      await pageA.getByRole("button", { name: "Save changes" }).click();
+      await expect(pageA).toHaveURL(/\/quotes(\?|$)/);
+
+      const final = await dbQuery<{ title: string | null; items: { unitPrice: string }[] }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { title: true, items: { select: { unitPrice: true } } },
+      });
+      expect(final.title).toBe("Staff B's real UI edit");
+      expect(final.items[0].unitPrice).toBe("77");
+    } finally {
+      await contextA.close();
+      await contextB.close();
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
   test("F1.2D.2 follow-up — a failed save (duplicate quote number) leaves Issue quote disabled, never enabling issuance of the unsaved edit", async ({
     page,
   }) => {

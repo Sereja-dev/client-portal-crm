@@ -38,9 +38,57 @@ import "server-only";
  */
 
 /**
- * Whether `raw` is both a `string` AND a canonical ISO-8601 instant —
- * i.e. `new Date(raw).toISOString() === raw` exactly, round-tripping
- * with no loss or reformatting.
+ * F1.2D.2A follow-up (second review) — the safe accepted domain for a
+ * Quote revision token, deliberately narrower than everything
+ * `new Date(...)` itself can represent.
+ *
+ * Two independent reasons, not one:
+ *
+ * 1. `nextRevision` below computes `current.getTime() + 1`. At JS
+ *    Date's own actual maximum representable instant
+ *    (`+275760-09-13T00:00:00.000Z`, `getTime() === 8640000000000000`),
+ *    adding 1 produces `8640000000000001` — a plain, finite number, but
+ *    one `new Date(...)` itself cannot represent: `new
+ *    Date(8640000000000001)` is an Invalid Date, and calling
+ *    `.toISOString()` on it throws `RangeError: Invalid time value`
+ *    (verified directly, not assumed). A token at or near that boundary
+ *    would therefore pass the ROUND-TRIP check alone and then cause an
+ *    uncontrolled exception the moment `nextRevision` tried to advance
+ *    it — never a clean, controlled application result.
+ * 2. Quote.updatedAt is PostgreSQL `TIMESTAMP(3)` — real PostgreSQL
+ *    supports year 4713 BC through 294276 AD, which is WIDER than JS
+ *    Date's own range in one direction but NARROWER in the other: JS
+ *    Date's own lower bound (`-271821-04-20T00:00:00.000Z`) reaches far
+ *    deeper into the past than Postgres's actual minimum timestamp — a
+ *    canonical, round-tripping JS Date string from well before 4713 BC
+ *    would pass every JS-level check here and then fail, uncontrolled,
+ *    the moment it actually reached the database.
+ *
+ * Neither failure mode can ever be reached by a genuine Quote revision
+ * token (`Quote.updatedAt` always originates from `@default(now())` or
+ * this module's own `nextRevision`, both always within a few years of
+ * the moment this application runs) — only a deliberately pathological
+ * or malformed value supplied directly to a Server Action, bypassing
+ * the real UI entirely, could ever reach either boundary. The bounds
+ * below are therefore generously wide (comfortably covering every
+ * instant this application could ever produce, with enormous margin on
+ * both sides) while still being safely, provably clear of both failure
+ * modes above: `MAX_SAFE_REVISION` (`9999-12-31T23:59:59.999Z`) sits
+ * tens of thousands of years below JS Date's own actual maximum, so
+ * `current.getTime() + 1` can never overflow it; `MIN_SAFE_REVISION`
+ * (the Unix epoch, `1970-01-01T00:00:00.000Z`) sits comfortably after
+ * Postgres's own actual minimum (4713 BC), with no Quote row ever
+ * legitimately predating it.
+ */
+export const MIN_SAFE_REVISION = new Date("1970-01-01T00:00:00.000Z");
+export const MAX_SAFE_REVISION = new Date("9999-12-31T23:59:59.999Z");
+
+/**
+ * Whether `raw` is both a `string` AND a canonical ISO-8601 instant
+ * within the safe accepted domain above — i.e.
+ * `new Date(raw).toISOString() === raw` exactly, round-tripping with no
+ * loss or reformatting, AND within `[MIN_SAFE_REVISION,
+ * MAX_SAFE_REVISION]`.
  *
  * Deliberately typed to accept `unknown`, not `string`: a Server
  * Action's own TypeScript parameter type (`expectedUpdatedAt: string`)
@@ -68,11 +116,14 @@ import "server-only";
  *   canonical `toISOString()` output differs byte-for-byte from the
  *   non-canonical input that was supplied — rejected by the
  *   round-trip-equality check either way.
- * - Out-of-range / boundary timestamps: `new Date(...)` itself defines
- *   the representable range (approximately ±275,760 years from the
- *   epoch); anything outside it already produces an Invalid Date
- *   (NaN getTime), handled identically to any other malformed input —
- *   no separate bounds check is needed or added.
+ * - Out-of-range timestamps JS Date itself cannot represent at all: an
+ *   Invalid Date (NaN getTime), handled identically to any other
+ *   malformed input.
+ * - Timestamps JS Date CAN represent but this module's own
+ *   `MIN_SAFE_REVISION`/`MAX_SAFE_REVISION` domain excludes (see that
+ *   constant's own doc comment for exactly which two failure modes this
+ *   closes) — rejected by the explicit bounds check below, never left
+ *   to fail later, uncontrolled, inside `nextRevision` or the database.
  *
  * Never throws for any input shape — every branch is itself a type
  * guard or a comparison, never a call that can reject.
@@ -80,7 +131,9 @@ import "server-only";
 export function isCanonicalIso(raw: unknown): raw is string {
   if (typeof raw !== "string") return false;
   const date = new Date(raw);
-  return !Number.isNaN(date.getTime()) && date.toISOString() === raw;
+  if (Number.isNaN(date.getTime())) return false;
+  if (date.toISOString() !== raw) return false;
+  return date.getTime() >= MIN_SAFE_REVISION.getTime() && date.getTime() <= MAX_SAFE_REVISION.getTime();
 }
 
 /**
@@ -95,6 +148,14 @@ export function isCanonicalIso(raw: unknown): raw is string {
  * of the real current time and `current + 1ms` guarantees the result is
  * always strictly greater than `current`, regardless of wall-clock
  * behavior in either direction.
+ *
+ * Safe from the overflow `MAX_SAFE_REVISION` above exists to prevent,
+ * PROVIDED `current` itself already passed `isCanonicalIso` — every
+ * real call site in this codebase satisfies that (confirmed directly:
+ * every caller validates its own `expectedUpdatedAt` via `isCanonicalIso`
+ * before ever constructing the `Date` passed in here). This function
+ * does not re-validate its own input — it is not itself the security
+ * boundary; `isCanonicalIso` is.
  */
 export function nextRevision(current: Date, now: Date = new Date()): Date {
   return new Date(Math.max(now.getTime(), current.getTime() + 1));

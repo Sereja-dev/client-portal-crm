@@ -1,10 +1,24 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { createLeadAction, convertLeadToClientAction } from "@/app/(dashboard)/leads/actions";
 import { createQuoteAction, updateQuoteAction, sendQuoteAction } from "@/app/(dashboard)/quotes/actions";
+import { createActivity } from "@/lib/activity/create-activity";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { actAs, resetAuthMock } from "../../support/auth-mock";
+
+/**
+ * F1.2D.2A follow-up — the exact same real module-mocking technique
+ * already established in test/integration/invoices/activity-atomicity.test.ts
+ * (itself citing test/integration/comments/create.test.ts): wraps the
+ * imported createActivity in vi.fn() so one specific call can be forced
+ * to reject, proving the surrounding prisma.$transaction(...) rolls back
+ * atomically. No production code branches on test state anywhere.
+ */
+vi.mock("@/lib/activity/create-activity", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/activity/create-activity")>();
+  return { ...actual, createActivity: vi.fn(actual.createActivity) };
+});
 
 /**
  * Quotes / Estimates Phase 2 — the Lead -> Client Quote reconciliation
@@ -359,5 +373,109 @@ describe("Lead -> Client conversion reconciles attached Quotes", () => {
     expect(quote.status).toBe("DRAFT"); // never issued behind the reconciliation's own back
     expect(quote.sentAt).toBeNull();
     expect(quote.clientId).toBe(conversionResult.clientId); // the reconciliation's own write is intact
+  });
+
+  it("F1.2D.2A follow-up — zero eligible Quotes: conversion still succeeds normally, the set-based UPDATE is a correct no-op", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${NAME_PREFIX}-ZeroQuotes-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+
+    const conversionResult = await convertLeadToClientAction(leadResult.leadId);
+    expect(conversionResult.ok).toBe(true);
+  });
+
+  it("F1.2D.2A follow-up — the reconciliation retry-loop defect this task's own review found (exhaustion silently committing a partial conversion) is now structurally impossible: a forced failure strictly AFTER the reconciliation statement rolls back the reconciliation's own write together with the Client and Lead conversion, leaving no residual change at all", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${NAME_PREFIX}-Atomicity-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const leadId = leadResult.leadId;
+
+    const quoteResult = await createQuoteAction(baseQuoteInput({ leadId }));
+    expect(quoteResult.ok).toBe(true);
+    if (!quoteResult.ok) return;
+    const before = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
+
+    const clientCountBefore = await prisma.client.count({ where: { organizationId: fixtures.orgA.id } });
+
+    // The first createActivity call inside convertLeadToClientAction is
+    // CLIENT.CREATED (must succeed normally, via the real implementation,
+    // so the Client row genuinely exists mid-transaction); the second is
+    // LEAD.CONVERTED, which runs immediately after this task's own new
+    // reconciliation statement — forcing THAT one, specifically, to
+    // reject is what proves the reconciliation's own already-applied
+    // write rolls back too, not merely the writes that happen to precede
+    // it. A plain call counter (rather than a single mockRejectedValueOnce,
+    // which would instead hit the FIRST call) targets the second call
+    // precisely while the first still runs the genuine implementation.
+    const { createActivity: realCreateActivity } = await vi.importActual<typeof import("@/lib/activity/create-activity")>(
+      "@/lib/activity/create-activity",
+    );
+    let createActivityCallCount = 0;
+    vi.mocked(createActivity).mockImplementation(async (...args) => {
+      createActivityCallCount += 1;
+      if (createActivityCallCount === 2) {
+        throw new Error("simulated failure after reconciliation");
+      }
+      return realCreateActivity(...args);
+    });
+
+    await expect(convertLeadToClientAction(leadId)).rejects.toThrow("simulated failure after reconciliation");
+
+    const quoteAfter = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
+    expect(quoteAfter.clientId).toBeNull(); // the reconciliation's own UPDATE never committed
+    expect(quoteAfter.updatedAt.getTime()).toBe(before.updatedAt.getTime()); // not even the revision advanced
+
+    const leadAfter = await prisma.lead.findUniqueOrThrow({ where: { id: leadId } });
+    expect(leadAfter.convertedClientId).toBeNull(); // the Lead conversion itself rolled back too
+
+    const clientCountAfter = await prisma.client.count({ where: { organizationId: fixtures.orgA.id } });
+    expect(clientCountAfter).toBe(clientCountBefore); // no orphaned Client left behind
+
+    const activities = await prisma.activity.findMany({ where: { entityType: "LEAD", entityId: leadId, action: "CONVERTED" } });
+    expect(activities).toHaveLength(0); // no false success Activity
+  });
+
+  it("F1.2D.2A follow-up — a representative larger fixture (100 eligible Quotes on one Lead) all reconcile correctly in the one set-based statement, each with its own strictly-advanced revision", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${NAME_PREFIX}-Bulk100-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const leadId = leadResult.leadId;
+
+    const QUOTE_COUNT = 100;
+    const quoteIds: string[] = [];
+    for (let i = 0; i < QUOTE_COUNT; i++) {
+      const created = await createQuoteAction(baseQuoteInput({ leadId }));
+      expect(created.ok).toBe(true);
+      if (!created.ok) return;
+      quoteIds.push(created.quoteId);
+    }
+
+    const before = await prisma.quote.findMany({ where: { id: { in: quoteIds } }, select: { id: true, updatedAt: true } });
+    expect(before).toHaveLength(QUOTE_COUNT);
+    const beforeById = new Map(before.map((q) => [q.id, q.updatedAt.getTime()]));
+
+    // Architectural note on query count (see this reconciliation's own
+    // header comment in leads/actions.ts): this step issues exactly ONE
+    // additional statement regardless of QUOTE_COUNT — verifiable
+    // directly by reading the implementation (a single `$executeRaw`
+    // call, no loop over Quotes), not by a runtime measurement here. The
+    // prior per-row retry loop this replaced would instead have issued
+    // on the order of QUOTE_COUNT (or a multiple of it, under retry)
+    // additional round trips for this same fixture size. This test
+    // itself proves CORRECTNESS at this scale, not timing — no
+    // execution-time threshold is asserted anywhere in it.
+    const conversionResult = await convertLeadToClientAction(leadId);
+    expect(conversionResult.ok).toBe(true);
+    if (!conversionResult.ok) return;
+
+    const after = await prisma.quote.findMany({ where: { id: { in: quoteIds } }, select: { id: true, clientId: true, updatedAt: true } });
+    expect(after).toHaveLength(QUOTE_COUNT);
+    for (const quote of after) {
+      expect(quote.clientId).toBe(conversionResult.clientId);
+      expect(quote.updatedAt.getTime()).toBeGreaterThan(beforeById.get(quote.id)!);
+    }
   });
 });

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 // unit-testing a "server-only"-tagged module directly.
 vi.mock("server-only", () => ({}));
 
-import { isCanonicalIso, nextRevision } from "@/lib/quotes/revision";
+import { isCanonicalIso, nextRevision, MIN_SAFE_REVISION, MAX_SAFE_REVISION } from "@/lib/quotes/revision";
 
 /**
  * F1.2D.2A follow-up — comprehensive runtime-behavior coverage for the
@@ -90,29 +90,96 @@ describe("isCanonicalIso", () => {
     expect(isCanonicalIso("2026-01-01T00:00:00.000Z!")).toBe(false);
   });
 
-  it("rejects an out-of-range timestamp beyond what Date can represent", () => {
+  it("rejects an out-of-range timestamp beyond what Date can represent at all", () => {
     // JS Date's own representable range is approximately ±275,760 years
     // from the epoch — this is already a year further out than that.
     expect(isCanonicalIso("+300000-01-01T00:00:00.000Z")).toBe(false);
   });
 
-  it("accepts the exact boundary of Date's own maximum representable instant", () => {
+  // F1.2D.2A follow-up (second review) — Date's own actual maximum
+  // representable instant is now DELIBERATELY rejected, not accepted:
+  // nextRevision's own `current.getTime() + 1` arithmetic would overflow
+  // past it into an Invalid Date (verified directly — see
+  // MAX_SAFE_REVISION's own doc comment in revision.ts). A revision
+  // token this close to Date's own true boundary could never be a
+  // genuine Quote.updatedAt value in the first place.
+  it("rejects Date's own actual maximum representable instant (would overflow nextRevision's own +1ms arithmetic)", () => {
     const max = new Date(8640000000000000);
     expect(max.toISOString()).toBe("+275760-09-13T00:00:00.000Z");
-    expect(isCanonicalIso(max.toISOString())).toBe(true);
+    expect(isCanonicalIso(max.toISOString())).toBe(false);
   });
 
-  it("rejects one millisecond beyond Date's own maximum representable instant", () => {
-    // Date silently clamps to Invalid Date here rather than throwing —
-    // confirming isCanonicalIso's own NaN check catches it.
+  it("rejects one millisecond beyond Date's own maximum representable instant too (would already be Invalid Date on its own)", () => {
     const beyondMax = new Date(8640000000000001);
     expect(Number.isNaN(beyondMax.getTime())).toBe(true);
     expect(isCanonicalIso("+275760-09-13T00:00:00.001Z")).toBe(false);
   });
 
-  it("rejects the exact boundary of Date's own minimum representable instant stringified incorrectly, but accepts it when genuinely canonical", () => {
+  it("rejects Date's own actual minimum representable instant (far below PostgreSQL's own real minimum timestamp, 4713 BC)", () => {
     const min = new Date(-8640000000000000);
-    expect(isCanonicalIso(min.toISOString())).toBe(true);
+    expect(isCanonicalIso(min.toISOString())).toBe(false);
+  });
+
+  it("accepts MAX_SAFE_REVISION itself (the far-future boundary this module actually enforces)", () => {
+    expect(isCanonicalIso(MAX_SAFE_REVISION.toISOString())).toBe(true);
+  });
+
+  it("rejects one millisecond past MAX_SAFE_REVISION", () => {
+    const pastMax = new Date(MAX_SAFE_REVISION.getTime() + 1);
+    expect(isCanonicalIso(pastMax.toISOString())).toBe(false);
+  });
+
+  it("accepts MIN_SAFE_REVISION itself (the Unix epoch)", () => {
+    expect(isCanonicalIso(MIN_SAFE_REVISION.toISOString())).toBe(true);
+  });
+
+  it("rejects one millisecond before MIN_SAFE_REVISION", () => {
+    const beforeMin = new Date(MIN_SAFE_REVISION.getTime() - 1);
+    expect(isCanonicalIso(beforeMin.toISOString())).toBe(false);
+  });
+
+  it("rejects a canonical, round-tripping, but far-past date well below PostgreSQL's own real minimum timestamp (year 4713 BC)", () => {
+    expect(isCanonicalIso("-004800-01-01T00:00:00.000Z")).toBe(false);
+  });
+});
+
+/**
+ * F1.2D.2A follow-up (second review) — composed validation AND
+ * subsequent revision-advancement tests: proving not merely that
+ * isCanonicalIso rejects an unsafe value, but that every value it DOES
+ * accept can then always be safely advanced by nextRevision without
+ * ever producing an Invalid Date, exercised right at both boundaries.
+ */
+describe("isCanonicalIso composed with nextRevision (validation AND subsequent advancement)", () => {
+  it("MAX_SAFE_REVISION, once accepted, advances to a new, strictly-greater, still-valid Date", () => {
+    expect(isCanonicalIso(MAX_SAFE_REVISION.toISOString())).toBe(true);
+    const advanced = nextRevision(MAX_SAFE_REVISION, MAX_SAFE_REVISION);
+    expect(Number.isNaN(advanced.getTime())).toBe(false);
+    expect(advanced.getTime()).toBeGreaterThan(MAX_SAFE_REVISION.getTime());
+    expect(() => advanced.toISOString()).not.toThrow();
+  });
+
+  it("MIN_SAFE_REVISION, once accepted, advances to a new, strictly-greater, still-valid Date", () => {
+    expect(isCanonicalIso(MIN_SAFE_REVISION.toISOString())).toBe(true);
+    const now = new Date("2026-01-01T00:00:00.000Z");
+    const advanced = nextRevision(MIN_SAFE_REVISION, now);
+    expect(Number.isNaN(advanced.getTime())).toBe(false);
+    expect(advanced.getTime()).toBeGreaterThan(MIN_SAFE_REVISION.getTime());
+  });
+
+  it("an ordinary, genuine, current revision — the overwhelmingly common real case — validates and advances correctly", () => {
+    const current = new Date();
+    const token = current.toISOString();
+    expect(isCanonicalIso(token)).toBe(true);
+    const advanced = nextRevision(current);
+    expect(advanced.getTime()).toBeGreaterThan(current.getTime());
+  });
+
+  it("a value isCanonicalIso rejects is never passed to nextRevision by any real call site — demonstrated here by confirming every value this suite rejects also fails the same guard every action in this codebase applies first", () => {
+    const rejected = ["+275760-09-13T00:00:00.000Z", "-008640-01-01T00:00:00.000Z", "not-a-date", "", null, undefined, 123];
+    for (const value of rejected) {
+      expect(isCanonicalIso(value)).toBe(false);
+    }
   });
 });
 

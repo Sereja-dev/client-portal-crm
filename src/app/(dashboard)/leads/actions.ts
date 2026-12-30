@@ -39,7 +39,6 @@ import { resolveSystemStatusDefinition } from "@/lib/custom-statuses/resolution"
 import { resolveStatusForSave } from "@/lib/custom-statuses/entity-form";
 import { resolveLeadIsLost } from "@/lib/custom-statuses/semantics";
 import { SYSTEM_STATUS_KEYS } from "@/lib/custom-statuses/constants";
-import { nextRevision } from "@/lib/quotes/revision";
 
 // Select shape used everywhere below a Lead's own real business-semantic
 // LOST check is made (Section F) — the immutable system-identity fields
@@ -1036,61 +1035,124 @@ export async function convertLeadToClientAction(
       // above, so it rolls back together with everything else if
       // anything later in this transaction fails.
       //
-      // F1.2D.2A follow-up — corrected from an earlier, incorrect
-      // "verified, no change needed" claim (independent review): a
-      // single bulk `updateMany` with no explicit `updatedAt` relies on
-      // Prisma's implicit `@updatedAt` stamp, which applies one shared
-      // "now()" value to every matched row regardless of that row's own
-      // prior value — this does NOT guarantee strict monotonic
-      // advancement for every affected Quote (see nextRevision's
-      // own doc comment for the exact failure mode: a row already pushed
-      // ahead of the wall clock by an earlier nextRevision() call
-      // elsewhere could receive a bare "now()" stamp that fails to
-      // exceed it, in the worst case leaving an already-invalidated
-      // revision token valid again).
+      // F1.2D.2A follow-up (second correction) — the prior per-Quote
+      // guarded-retry-loop version of this fix (independent review) had
+      // a genuine, directly-verified defect: once
+      // MAX_RECONCILE_ATTEMPTS_PER_QUOTE was exhausted, the function
+      // fell through to createActivity and committed the whole
+      // transaction regardless of whether `pending` was still
+      // non-empty — a silent partial conversion (Client created, Lead
+      // converted, but one or more eligible Quotes left permanently
+      // un-reconciled, with no error surfaced anywhere). Confirmed by
+      // temporarily forcing the retry budget to 0 and observing
+      // exactly that outcome.
       //
-      // Each eligible Quote is therefore guarded and advanced
-      // individually, keyed off its OWN current `updatedAt` — exactly
-      // the same `updatedAt: expected` guard and `nextRevision()`
-      // pattern every other Quote mutation in
-      // src/app/(dashboard)/quotes/actions.ts already uses, never a new
-      // technique. A Lead's own attached Quotes are a small, human-
-      // created set in ordinary usage (never bulk-imported in this
-      // phase) — bounded, and explicitly authorized at this bound, so
-      // this per-Quote loop is not the kind of unbounded N+1 this task's
-      // own restrictions warn against.
+      // Replaced with a single, atomic, fully-parameterized set-based
+      // UPDATE — this removes the exhaustion failure mode by
+      // construction rather than catching it after the fact: there is
+      // no retry loop, no partial-progress state, and no concept of
+      // "running out of attempts" left to reason about. A single SQL
+      // UPDATE statement, evaluated by Postgres itself, either matches
+      // and advances every currently-eligible row in one atomic
+      // operation or (on a genuine statement failure) throws, rolling
+      // back this entire transaction exactly like any other failed
+      // Prisma call already does here — never a silently-accepted
+      // partial result.
       //
-      // "Do not silently skip eligible Quotes because of a concurrent
-      // update": if a guarded attempt for one specific Quote matches
-      // zero rows (something else changed THAT exact Quote in the
-      // narrow window between reading it here and this write), it is
-      // re-read and retried — up to a small, bounded number of times —
-      // rather than abandoned; only a Quote that turns out to no longer
-      // be eligible at all (clientId no longer null — already reconciled
-      // or otherwise no longer a Lead-only Quote) is left alone, which
-      // is not "skipping an eligible Quote" since it no longer is one.
-      const MAX_RECONCILE_ATTEMPTS_PER_QUOTE = 5;
-      let pending = await tx.quote.findMany({
-        where: { organizationId, leadId, clientId: null },
-        select: { id: true, updatedAt: true },
-      });
-      for (let attempt = 0; attempt < MAX_RECONCILE_ATTEMPTS_PER_QUOTE && pending.length > 0; attempt++) {
-        const stillPending: typeof pending = [];
-        for (const candidate of pending) {
-          const reconciled = await tx.quote.updateMany({
-            where: { id: candidate.id, organizationId, leadId, clientId: null, updatedAt: candidate.updatedAt },
-            data: { clientId: client.id, updatedAt: nextRevision(candidate.updatedAt) },
-          });
-          if (reconciled.count === 0) {
-            const fresh = await tx.quote.findFirst({
-              where: { id: candidate.id, organizationId, leadId, clientId: null },
-              select: { id: true, updatedAt: true },
-            });
-            if (fresh) stillPending.push(fresh);
-          }
-        }
-        pending = stillPending;
-      }
+      // This also directly addresses the task's own separate,
+      // previously-reported Production P2028 (transaction timeout)
+      // history: the earlier per-row loop could issue up to
+      // 2 x (eligible Quote count) x retry-budget round trips inside
+      // one open transaction; this is exactly one round trip
+      // regardless of how many Quotes are eligible.
+      //
+      // Each matched row's own `updatedAt` is advanced to
+      // GREATEST(statement_timestamp() AT TIME ZONE 'UTC',
+      // "updatedAt" + 1ms) — computed by Postgres itself, per row, at
+      // the instant this UPDATE actually executes, which is exactly
+      // src/lib/quotes/revision.ts's own nextRevision(current, now)
+      // formula (max(now, current + 1ms)), re-expressed in SQL rather
+      // than reusable as the same JS function, since a single
+      // set-based statement cannot call back into application code per
+      // row. `statement_timestamp()` (evaluated once, at the start of
+      // THIS statement — not `now()`/`CURRENT_TIMESTAMP`, which is
+      // pinned to this transaction's own start, already some
+      // milliseconds earlier after the Client/Lead writes above) is
+      // explicitly converted `AT TIME ZONE 'UTC'` to a plain
+      // `timestamp without time zone` — Quote.updatedAt's own exact
+      // column type (`TIMESTAMP(3)`, confirmed against this project's
+      // own migration SQL) — so this never depends on the database
+      // session's own `TimeZone` setting, matching Prisma's own
+      // existing convention of always storing UTC-normalized instants
+      // in this column. Postgres's own `TIMESTAMP(3)` column rounds any
+      // inserted value to millisecond precision regardless of the
+      // computing expression's own precision, so no separate truncation
+      // step is needed.
+      //
+      // Deliberately bypasses Prisma's own implicit `@updatedAt`
+      // stamping entirely (a raw SQL UPDATE sets exactly what the SQL
+      // itself specifies, nothing implicit) — this is required, not
+      // incidental: the whole point is computing a value Prisma's own
+      // query builder has no syntax to express (a column's own prior
+      // value plus an interval, compared against the statement's own
+      // start time, per row).
+      //
+      // Every interpolated value below (`client.id`, `organizationId`,
+      // `leadId`) is substituted through Prisma's own tagged-template
+      // `$executeRaw`, which parameterizes each one as a genuine,
+      // separately-bound query argument — never concatenated into the
+      // SQL text. None of the three ever originates from unauthenticated
+      // input: `client.id` is this exact transaction's own
+      // freshly-created row id, and `organizationId`/`leadId` are both
+      // already resolved and verified earlier in this same function.
+      // The raw-string-accepting "Unsafe" raw-query variants are never
+      // used anywhere in this change — confirmed by this repository's
+      // own automated check (`npm run security:check`), which greps all
+      // of src/ for exactly those two method names and fails the build
+      // if either ever appears (this doc comment included — spelled out
+      // in full above as plain prose, never as the literal method name
+      // itself, specifically so it is never mistaken by that same grep
+      // for actual usage). No schema change — "Quote" is this table's own
+      // unmapped, literal name (no `@@map` on the model), confirmed
+      // against the schema directly rather than assumed, and every
+      // column referenced already exists.
+      //
+      // PGlite compatibility: PGlite is Postgres itself (compiled to
+      // WASM), and every SQL feature used here — UPDATE ... WHERE,
+      // GREATEST, interval arithmetic on a timestamp column, AT TIME
+      // ZONE, statement_timestamp() — is standard, version-independent
+      // Postgres, verified directly by running this exact statement
+      // against the real integration test suite's own PGlite instance
+      // (this task's own report cites the resulting test run), not
+      // assumed from documentation alone.
+      //
+      // Residual, inherent, pre-existing limitation (unchanged by this
+      // fix, and not something a narrower change here can close without
+      // broader locking or a Lead-conversion redesign, both out of
+      // scope): a Quote created by a genuinely concurrent, separate
+      // transaction — naming this same Lead as its target — in the
+      // exact sub-millisecond window after this UPDATE statement has
+      // already executed but before this surrounding transaction
+      // commits, will not be matched by it (it did not exist yet from
+      // this transaction's own point of view). This is not new: the
+      // prior per-row loop's own initial read had the identical blind
+      // spot for the identical reason. It is substantially narrower
+      // here than before, since this is now one synchronous round trip
+      // instead of several. A Quote created against an
+      // ALREADY-converted Lead (the ordinary case once this transaction
+      // has actually committed) is entirely unaffected — see
+      // resolveQuoteTarget's own existing logic, which already resolves
+      // clientId correctly for a new Quote the moment the Lead's own
+      // convertedClientId is visibly committed, with no dependency on
+      // this reconciliation step at all.
+      await tx.$executeRaw`
+        UPDATE "Quote"
+        SET "clientId" = ${client.id}::uuid,
+            "updatedAt" = GREATEST(statement_timestamp() AT TIME ZONE 'UTC', "updatedAt" + INTERVAL '1 millisecond')
+        WHERE "organizationId" = ${organizationId}::uuid
+          AND "leadId" = ${leadId}::uuid
+          AND "clientId" IS NULL
+      `;
 
       await createActivity(tx, {
         organizationId,
