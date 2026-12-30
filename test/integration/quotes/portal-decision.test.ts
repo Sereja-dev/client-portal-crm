@@ -121,6 +121,22 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       expect((await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } })).status).toBe("SENT");
     });
 
+    it("F1.2D.2A — scenario J: a SENT quote archived by Staff after the Portal page rendered cannot be approved, even with that page's own (now-stale, archive-bumped) token", async () => {
+      const quote = await createQuote({ status: "SENT", sentAt: new Date() });
+      const staleToken = quote.updatedAt.toISOString();
+      actAsPortal();
+
+      await prisma.quote.update({ where: { id: quote.id }, data: { archivedAt: new Date() } });
+
+      const result = await approvePortalQuoteAction(quote.id, staleToken);
+      expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+
+      const final = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
+      expect(final.status).toBe("SENT");
+      expect(final.approvedAt).toBeNull();
+      expect(final.archivedAt).not.toBeNull();
+    });
+
     it("F1.2C — a SENT quote still within its own validUntil UTC calendar day can be approved through the Portal, right up to the final millisecond of that day", async () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
       actAsPortal();
@@ -349,6 +365,20 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       expect(result).toEqual({ ok: false, reason: "invalid_transition" });
     });
 
+    it("F1.2D.2A — scenario J (decline variant): a SENT quote archived by Staff after the Portal page rendered cannot be declined with that page's own stale token", async () => {
+      const quote = await createQuote({ status: "SENT", sentAt: new Date() });
+      const staleToken = quote.updatedAt.toISOString();
+      actAsPortal();
+
+      await prisma.quote.update({ where: { id: quote.id }, data: { archivedAt: new Date() } });
+
+      const result = await declinePortalQuoteAction(quote.id, staleToken);
+      expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+      const final = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
+      expect(final.status).toBe("SENT");
+      expect(final.declinedAt).toBeNull();
+    });
+
     it("F1.2C — a SENT quote still within its own validUntil UTC calendar day can be declined through the Portal, right up to the final millisecond of that day", async () => {
       const quote = await createQuote({ status: "SENT", sentAt: new Date(), validUntil: new Date("2026-06-15T00:00:00.000Z") });
       actAsPortal();
@@ -500,6 +530,25 @@ describe("Portal Quote decisions (§F/§G/§M)", () => {
       const final = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
       expect(final.status).toBe("SENT"); // unaffected by the stale decision
       expect(final.approvedAt).toBeNull();
+    });
+
+    it("F1.2D.2A — scenario H: the sibling decline variant — a stale DECLINE against a Quote edited back to DRAFT and re-issued is also rejected", async () => {
+      const quote = await createQuote({ status: "SENT", sentAt: new Date() });
+      const staleToken = quote.updatedAt.toISOString();
+      actAsPortal();
+
+      await prisma.quote.update({
+        where: { id: quote.id },
+        data: { status: "DRAFT", sentAt: null, recipientName: null, recipientEmail: null },
+      });
+      await prisma.quote.update({ where: { id: quote.id }, data: { status: "SENT", sentAt: new Date() } });
+
+      const result = await declinePortalQuoteAction(quote.id, staleToken);
+      expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+
+      const final = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });
+      expect(final.status).toBe("SENT");
+      expect(final.declinedAt).toBeNull();
     });
   });
 

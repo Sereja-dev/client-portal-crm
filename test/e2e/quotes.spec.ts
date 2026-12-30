@@ -450,10 +450,15 @@ test.describe("Edit / read-only branching and lifecycle", () => {
       ).toBeVisible();
       // Still on the edit page — never navigated away on a conflict.
       await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
-      // The unsaved edit is still showing — router.refresh() re-fetches
-      // this Server Component's own props but never resets this already-
-      // mounted form's own local field state.
+      // The unsaved edit is still showing — the conflict is handled with
+      // no router.refresh() at all, so this already-mounted form's own
+      // local field state is never touched.
       await expect(row1.getByLabel("Unit price")).toHaveValue("99.00");
+      // F1.2D.2A follow-up — Save and Issue are both now blocked until
+      // the user explicitly loads the latest version (see the dedicated
+      // test below for the full second-Save reproduction this closes).
+      await expect(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Issue quote" })).toBeDisabled();
 
       // The concurrent write's own content is the one actually
       // persisted — the conflicting Save was never applied.
@@ -463,6 +468,191 @@ test.describe("Edit / read-only branching and lifecycle", () => {
       });
       expect(persisted.title).toBe("Changed by someone else");
       expect(persisted.total).toBe("10");
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("F1.2D.2A follow-up — the exact second-Save-after-conflict reproduction: a stale Save is rejected, a second attempt cannot silently overwrite the colleague's change, and only the explicit 'Load latest version' action (with a discard warning) recovers", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({ title: "Original title" });
+    try {
+      // Step 1/2 — the page observes revision V1 (this exact render).
+      await page.goto(`/quotes/${quote.id}/edit`);
+
+      // Step 3 — "Staff A" edits a line-item amount locally, unsaved.
+      const row1 = page.getByRole("group", { name: "Line item 1" });
+      await row1.getByLabel("Unit price").fill("50.00");
+
+      // Step 4 — "Staff B" changes a DIFFERENT field and saves V2,
+      // through a genuinely separate write (never this page's own
+      // session), bumping the revision this page's own bound action is
+      // still holding.
+      await dbQuery("quote", "update", { where: { id: quote.id }, data: { title: "Staff B's title" } });
+
+      // Step 5/6 — Staff A submits the stale form; the first Save is
+      // rejected.
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(
+        page.getByText("This quote was changed by someone else. Your unsaved changes are still here. Review the latest version before continuing."),
+      ).toBeVisible();
+
+      // Step 7 — deterministic wait for the resulting state (the
+      // conflict banner and the disabled controls), never an arbitrary
+      // timer.
+      const saveButton = page.getByRole("button", { name: /^Save changes$|^Saving…$/ });
+      const issueButton = page.getByRole("button", { name: "Issue quote" });
+      await expect(saveButton).toBeDisabled();
+      await expect(issueButton).toBeDisabled();
+
+      // Step 8 — "Attempt Save again without reviewing or reloading."
+      // The button being genuinely disabled is itself the primary proof
+      // (asserted above) — Playwright's own `.click()` refuses to act on
+      // a disabled control. Pressing Enter inside a still-mounted text
+      // field exercises a second, independent submission path (a
+      // <form>'s own implicit submission), which a disabled submit
+      // button does not, by itself, guarantee is also blocked — this is
+      // exactly why handleSubmit's own internal `if (conflict) return;`
+      // guard exists, not merely the button's disabled styling.
+      await row1.getByLabel("Unit price").press("Enter");
+
+      // Step 9/10 — the actual database state: Staff B's change is
+      // exactly what persists; Staff A's own locally-held, unreviewed
+      // edit was never applied, through either submission path.
+      const afterAttempts = await dbQuery<{ title: string | null; items: { unitPrice: string }[] }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { title: true, items: { select: { unitPrice: true } } },
+      });
+      expect(afterAttempts.title).toBe("Staff B's title");
+      expect(afterAttempts.items[0].unitPrice).toBe("10");
+
+      // The explicit recovery path: "Load latest version" warns before
+      // discarding the still-unsaved $50.00 edit, then reloads.
+      await page.getByRole("button", { name: "Load latest version" }).click();
+      await expect(page.getByRole("heading", { name: "Discard unsaved changes?" })).toBeVisible();
+      await page.getByRole("button", { name: "Discard and load latest" }).click();
+
+      // A genuinely fresh mount — Staff B's title is now what this page
+      // itself shows, and the form is clean (Issue available again)
+      // without Staff A's own discarded, unreviewed $50.00 ever having
+      // reached the server.
+      await expect(page.getByLabel("Title")).toHaveValue("Staff B's title");
+      await expect(page.getByRole("button", { name: "Issue quote" })).toBeEnabled();
+      await expect(row1.getByLabel("Unit price")).toHaveValue("10");
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("F1.2D.2A follow-up — a conflict surfaced by another employee issuing the quote (a full lifecycle transition, not merely a content edit) is also rejected, and this case's own top-level branch change naturally discards the stale edit rather than needing the banner", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const row1 = page.getByRole("group", { name: "Line item 1" });
+      await row1.getByLabel("Unit price").fill("77.00");
+
+      // A second server-side mutation after the page was rendered — this
+      // time a full lifecycle transition (DRAFT -> SENT), not merely a
+      // content edit, modeling "another employee issuing the Quote".
+      await dbQuery("quote", "update", {
+        where: { id: quote.id },
+        data: { status: "SENT", sentAt: new Date().toISOString(), recipientName: "Someone else issued this" },
+      });
+
+      await page.getByRole("button", { name: "Save changes" }).click();
+
+      // Unlike a same-branch (content-only) conflict — where the guard's
+      // own persistent banner is what prevents a second, unreviewed Save
+      // (see the dedicated test above) — a conflict that also changes
+      // which top-level branch this page renders (isDraft -> isSentLive)
+      // causes Next's own post-Server-Action revalidation to swap the
+      // entire QuoteDraftPanel/QuoteForm subtree for QuoteSentPanel's own
+      // read-only view. That full subtree replacement is itself what
+      // discards Staff A's stale, unreviewed $77.00 — there is no
+      // mounted form left for a second Save to even be attempted
+      // against. This is confirmed safe by construction (the read-only
+      // view that replaces it is never writable without first going
+      // through its own separate "Edit quote" confirmation, which only
+      // ever initializes a BRAND NEW form from this fresh SENT data), not
+      // merely assumed.
+      await expect(page.getByRole("heading", { name: "Quote" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Save changes" })).toHaveCount(0);
+      await expect(page.getByText("$77.00")).toHaveCount(0);
+      await expect(page.getByText("Someone else issued this")).toBeVisible();
+
+      const persisted = await dbQuery<{ status: string; recipientName: string | null; items: { unitPrice: string }[] }>(
+        "quote",
+        "findUniqueOrThrow",
+        { where: { id: quote.id }, select: { status: true, recipientName: true, items: { select: { unitPrice: true } } } },
+      );
+      expect(persisted.status).toBe("SENT");
+      expect(persisted.recipientName).toBe("Someone else issued this");
+      expect(persisted.items[0].unitPrice).toBe("10"); // Staff A's own $77.00 edit was never applied
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("F1.2D.2A follow-up — both employees editing the SAME field: the conflict is still caught (not masked by the fields happening to already agree), and the colleague's own value is what persists", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const row1 = page.getByRole("group", { name: "Line item 1" });
+      await row1.getByLabel("Unit price").fill("25.00");
+
+      // Staff B edits the exact SAME field, to a DIFFERENT value, and
+      // saves first.
+      await dbQuery("quote", "update", {
+        where: { id: quote.id },
+        data: { items: { updateMany: { where: {}, data: { unitPrice: "30.00", lineTotal: "30.00" } } }, total: "30.00", subtotal: "30.00" },
+      });
+
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(
+        page.getByText("This quote was changed by someone else. Your unsaved changes are still here. Review the latest version before continuing."),
+      ).toBeVisible();
+      await expect(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
+
+      const persisted = await dbQuery<{ items: { unitPrice: string }[] }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { items: { select: { unitPrice: true } } },
+      });
+      expect(persisted.items[0].unitPrice).toBe("30"); // Staff B's own value — Staff A's $25.00 never applied
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("F1.2D.2A follow-up — a second, further mutation landing WHILE the conflict banner is already showing: the eventual 'Load latest version' reload reflects the latest state, not the first conflicting write", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({ title: "Original title" });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const row1 = page.getByRole("group", { name: "Line item 1" });
+      await row1.getByLabel("Unit price").fill("15.00");
+
+      await dbQuery("quote", "update", { where: { id: quote.id }, data: { title: "First change" } });
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
+
+      // A further, independent mutation lands while the conflict banner
+      // is still up and the form is still mounted, unresolved.
+      await dbQuery("quote", "update", { where: { id: quote.id }, data: { title: "Second change" } });
+
+      await page.getByRole("button", { name: "Load latest version" }).click();
+      await expect(page.getByRole("heading", { name: "Discard unsaved changes?" })).toBeVisible();
+      await page.getByRole("button", { name: "Discard and load latest" }).click();
+
+      // The reload is a genuine fresh fetch at the moment it runs — it
+      // reflects whatever is CURRENTLY persisted, not a value cached
+      // from the moment the first conflict was detected.
+      await expect(page.getByLabel("Title")).toHaveValue("Second change");
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
     }

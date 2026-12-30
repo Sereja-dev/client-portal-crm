@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { ConfirmDialog, type ConfirmDialogHandle } from "@/components/ui/confirm-dialog";
 import { FormField, FormLabel, describedByIds, FormErrorMessage } from "@/components/ui/form-field";
 import { InvoiceLineItemRow } from "@/components/invoices/invoice-line-item-row";
 import { CurrencySelect } from "@/components/invoices/currency-select";
@@ -166,6 +167,7 @@ export function QuoteForm({
   successToast,
   onDirtyChange,
   onPendingChange,
+  onConflictChange,
   disabled: externalDisabled = false,
 }: {
   action: (input: QuoteWritableInput) => Promise<CreateQuoteResult | UpdateQuoteResult>;
@@ -218,6 +220,16 @@ export function QuoteForm({
    */
   onPendingChange?: (pending: boolean) => void;
   /**
+   * F1.2D.2A follow-up — fires whenever this form's own conflict state
+   * (see the `conflict` state and its own extensive doc comment below)
+   * changes, mirroring `onPendingChange`'s identical reporting pattern.
+   * QuoteDraftPanel uses this to also disable Issue quote while a Save
+   * conflict is unresolved — the user must explicitly reload the latest
+   * version (discarding their own stale, unreviewed local edits) before
+   * either Save or Issue can run again.
+   */
+  onConflictChange?: (conflict: boolean) => void;
+  /**
    * F1.2D.2 follow-up — an externally-supplied disable, additive to this
    * form's own internal `pending`: QuoteDraftPanel sets this true while
    * an Issue-quote request is outstanding, so Save changes can't be
@@ -234,6 +246,38 @@ export function QuoteForm({
   useEffect(() => {
     onPendingChange?.(pending);
   }, [pending, onPendingChange]);
+
+  /**
+   * F1.2D.2A follow-up — the fix for a confirmed defect in this
+   * component's own prior "conflict" handling (independent review):
+   * calling `router.refresh()` immediately on a revision conflict
+   * re-fetches the page's own Server Component props — a fresh `action`
+   * bound with the now-current `expectedUpdatedAt` — but does NOT reset
+   * this already-mounted component's own local field state (React does
+   * not re-run a mounted component's own `useState` initializers merely
+   * because its props changed). A second, unmodified Save click would
+   * therefore submit the user's own stale, unreviewed field values
+   * against the FRESH token — which now matches — succeeding silently
+   * and overwriting whatever the conflicting write actually persisted,
+   * with the user never having seen it.
+   *
+   * The required invariant: a revision token used to submit a form must
+   * remain associated with the exact persisted snapshot that form was
+   * initialized from. A refreshed server token must never silently
+   * authorize submission of stale local contents. This is enforced here
+   * by never calling `router.refresh()` on conflict at all — the ONLY
+   * way out of `conflict` is the explicit "Load latest version" action
+   * below, which performs a genuine full document reload
+   * (`window.location.reload()`), re-initializing the form's own local
+   * state AND its revision token together, from the same single fresh
+   * render — never one without the other.
+   */
+  const [conflict, setConflict] = useState(false);
+  const reloadConfirmRef = useRef<ConfirmDialogHandle>(null);
+
+  useEffect(() => {
+    onConflictChange?.(conflict);
+  }, [conflict, onConflictChange]);
 
   const [fieldErrors, setFieldErrors] = useState<QuoteFieldErrors>({});
   const [itemErrors, setItemErrors] = useState<QuoteItemErrors>({});
@@ -388,6 +432,13 @@ export function QuoteForm({
 
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
+    // F1.2D.2A follow-up — this guard is load-bearing, not merely
+    // defense-in-depth: a <form>'s own implicit submission (pressing
+    // Enter inside a text input) invokes this handler directly,
+    // independent of the Submit button's own `disabled` attribute. Once
+    // a conflict is unresolved, no submission path — click or keyboard —
+    // may proceed until the explicit reload below has run.
+    if (conflict) return;
     dismissErrors();
 
     if (!targetType) {
@@ -450,20 +501,38 @@ export function QuoteForm({
           router.refresh();
           return;
         case "conflict":
-          // F1.2D.2A — router.refresh() only re-fetches this Server
-          // Component's own props (a fresh `action` bound with the new
-          // expectedUpdatedAt, fresh defaultValues) — it does not reset
-          // this already-mounted component's own local field state, so
-          // the user's own unsaved edits stay exactly as typed; they
-          // must explicitly click Save again to retry against the
-          // current revision, never silently resubmitted here.
+          // F1.2D.2A follow-up — deliberately no router.refresh() here;
+          // see the `conflict` state's own doc comment above for why an
+          // automatic refresh at this exact point is the defect this
+          // fix closes. The user's own unsaved edits stay exactly as
+          // typed, Save and Issue are both now blocked, and the
+          // persistent banner below is the only way forward.
+          setConflict(true);
           showToast("This quote has changed since you opened it. Review the latest version before continuing.", "error");
-          router.refresh();
           return;
         default:
           showToast(GENERIC_ERROR, "error");
       }
     });
+  }
+
+  /**
+   * F1.2D.2A follow-up — the explicit, user-initiated way out of
+   * `conflict`. A genuine full document reload (never `router.refresh()`
+   * or `router.replace()`, neither of which remounts this already-
+   * mounted component or re-runs its own `useState` initializers) is
+   * what guarantees the fresh form values and the fresh revision token
+   * are initialized together, from the one same server render, with
+   * nothing left over from the stale mount. Warns first when the form is
+   * currently dirty, since this necessarily discards those unsaved
+   * edits — never silently.
+   */
+  function loadLatestVersion() {
+    if (isDirty) {
+      reloadConfirmRef.current?.open();
+      return;
+    }
+    window.location.reload();
   }
 
   return (
@@ -770,17 +839,43 @@ export function QuoteForm({
         </FormField>
 
         {/*
+         * F1.2D.2A follow-up — a persistent, accessible conflict banner
+         * (role="alert", matching this codebase's own established
+         * danger-banner convention, e.g. import-wizard.tsx) rather than
+         * a transient toast alone: the user must be able to see this
+         * message is still in effect at any point while deciding what
+         * to do next, not just at the instant the conflict occurred.
+         */}
+        {conflict && (
+          <div className="border-danger bg-danger-subtle text-danger rounded-md border px-4 py-3 text-sm" role="alert">
+            <p>This quote was changed by someone else. Your unsaved changes are still here. Review the latest version before continuing.</p>
+            <Button type="button" variant="secondary" className="mt-3" onClick={loadLatestVersion}>
+              Load latest version
+            </Button>
+          </div>
+        )}
+
+        {/*
           Mobile Improvement Slice C — mobile-only sticky primary action.
           See invoice-form.tsx's own identical comment for the full
           rationale; this is the exact same byte-identical class string,
           applied locally here (no shared component extraction).
         */}
         <div className="border-border-default bg-surface sticky bottom-4 z-10 mt-4 flex gap-3 rounded-lg border p-4 shadow-lg md:static md:z-auto md:mt-0 md:rounded-none md:border-0 md:bg-transparent md:p-0 md:pt-2 md:shadow-none">
-          <Button type="submit" loading={pending} disabled={pending || externalDisabled}>
+          <Button type="submit" loading={pending} disabled={pending || externalDisabled || conflict}>
             {pending ? pendingLabel : submitLabel}
           </Button>
         </div>
       </form>
+
+      <ConfirmDialog
+        ref={reloadConfirmRef}
+        title="Discard unsaved changes?"
+        description="Loading the latest version will discard the changes you've typed here. This cannot be undone."
+        confirmLabel="Discard and load latest"
+        destructive
+        onConfirm={() => window.location.reload()}
+      />
 
       <div className="lg:sticky lg:top-6">
         <QuotePreview

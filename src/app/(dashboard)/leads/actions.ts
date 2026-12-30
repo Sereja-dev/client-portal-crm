@@ -39,6 +39,7 @@ import { resolveSystemStatusDefinition } from "@/lib/custom-statuses/resolution"
 import { resolveStatusForSave } from "@/lib/custom-statuses/entity-form";
 import { resolveLeadIsLost } from "@/lib/custom-statuses/semantics";
 import { SYSTEM_STATUS_KEYS } from "@/lib/custom-statuses/constants";
+import { nextRevision } from "@/lib/quotes/revision";
 
 // Select shape used everywhere below a Lead's own real business-semantic
 // LOST check is made (Section F) — the immutable system-identity fields
@@ -1035,18 +1036,61 @@ export async function convertLeadToClientAction(
       // above, so it rolls back together with everything else if
       // anything later in this transaction fails.
       //
-      // F1.2D.2A (verified, no change needed) — this call's own `data`
-      // sets no `updatedAt` explicitly, so Prisma's `@updatedAt` stamps
-      // every affected Quote's `updatedAt` to "now" regardless; any
-      // `expectedUpdatedAt` revision token a Staff member was already
-      // holding for one of these Quotes is therefore invalidated by this
-      // reconciliation exactly like every other write in
-      // src/app/(dashboard)/quotes/actions.ts, with no code change
-      // required here to achieve that.
-      await tx.quote.updateMany({
+      // F1.2D.2A follow-up — corrected from an earlier, incorrect
+      // "verified, no change needed" claim (independent review): a
+      // single bulk `updateMany` with no explicit `updatedAt` relies on
+      // Prisma's implicit `@updatedAt` stamp, which applies one shared
+      // "now()" value to every matched row regardless of that row's own
+      // prior value — this does NOT guarantee strict monotonic
+      // advancement for every affected Quote (see nextRevision's
+      // own doc comment for the exact failure mode: a row already pushed
+      // ahead of the wall clock by an earlier nextRevision() call
+      // elsewhere could receive a bare "now()" stamp that fails to
+      // exceed it, in the worst case leaving an already-invalidated
+      // revision token valid again).
+      //
+      // Each eligible Quote is therefore guarded and advanced
+      // individually, keyed off its OWN current `updatedAt` — exactly
+      // the same `updatedAt: expected` guard and `nextRevision()`
+      // pattern every other Quote mutation in
+      // src/app/(dashboard)/quotes/actions.ts already uses, never a new
+      // technique. A Lead's own attached Quotes are a small, human-
+      // created set in ordinary usage (never bulk-imported in this
+      // phase) — bounded, and explicitly authorized at this bound, so
+      // this per-Quote loop is not the kind of unbounded N+1 this task's
+      // own restrictions warn against.
+      //
+      // "Do not silently skip eligible Quotes because of a concurrent
+      // update": if a guarded attempt for one specific Quote matches
+      // zero rows (something else changed THAT exact Quote in the
+      // narrow window between reading it here and this write), it is
+      // re-read and retried — up to a small, bounded number of times —
+      // rather than abandoned; only a Quote that turns out to no longer
+      // be eligible at all (clientId no longer null — already reconciled
+      // or otherwise no longer a Lead-only Quote) is left alone, which
+      // is not "skipping an eligible Quote" since it no longer is one.
+      const MAX_RECONCILE_ATTEMPTS_PER_QUOTE = 5;
+      let pending = await tx.quote.findMany({
         where: { organizationId, leadId, clientId: null },
-        data: { clientId: client.id },
+        select: { id: true, updatedAt: true },
       });
+      for (let attempt = 0; attempt < MAX_RECONCILE_ATTEMPTS_PER_QUOTE && pending.length > 0; attempt++) {
+        const stillPending: typeof pending = [];
+        for (const candidate of pending) {
+          const reconciled = await tx.quote.updateMany({
+            where: { id: candidate.id, organizationId, leadId, clientId: null, updatedAt: candidate.updatedAt },
+            data: { clientId: client.id, updatedAt: nextRevision(candidate.updatedAt) },
+          });
+          if (reconciled.count === 0) {
+            const fresh = await tx.quote.findFirst({
+              where: { id: candidate.id, organizationId, leadId, clientId: null },
+              select: { id: true, updatedAt: true },
+            });
+            if (fresh) stillPending.push(fresh);
+          }
+        }
+        pending = stillPending;
+      }
 
       await createActivity(tx, {
         organizationId,

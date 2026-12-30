@@ -82,6 +82,12 @@ export function QuoteDraftPanel({
   const [dirty, setDirty] = useState(false);
   const [formPending, setFormPending] = useState(false);
   const [issuePending, setIssuePending] = useState(false);
+  // F1.2D.2A follow-up — a Save conflict (see QuoteForm's own `conflict`
+  // state doc comment) must also block Issue quote: the user has not
+  // yet reviewed the latest persisted content, so Issue must not be
+  // allowed to run on it either until the explicit "Load latest
+  // version" reload resolves it.
+  const [saveConflict, setSaveConflict] = useState(false);
 
   return (
     <>
@@ -97,13 +103,14 @@ export function QuoteDraftPanel({
         successToast="Quote updated"
         onDirtyChange={() => setDirty(true)}
         onPendingChange={setFormPending}
+        onConflictChange={setSaveConflict}
         disabled={issuePending}
       />
       <QuoteSendControl
         quoteId={quoteId}
         expectedUpdatedAt={expectedUpdatedAt}
         recipientType={recipientType}
-        disabled={dirty || formPending}
+        disabled={dirty || formPending || saveConflict}
         onPendingChange={setIssuePending}
       />
     </>

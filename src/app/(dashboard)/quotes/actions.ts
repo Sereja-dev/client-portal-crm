@@ -28,6 +28,7 @@ import { mapInvoiceWriteError } from "@/lib/invoices/write-conflict-mapper";
 import { resolveInvoiceTarget } from "@/lib/invoices/target";
 import { isQuoteConverted, isQuoteExpired, organizationCalendarDate, isValidUntilPast } from "@/lib/quotes/status";
 import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
+import { isCanonicalIso, nextRevision } from "@/lib/quotes/revision";
 
 /**
  * Quotes / Estimates Phase 2. No Quote UI exists yet (a later phase) —
@@ -123,26 +124,15 @@ class QuoteStaleVersionError extends Error {}
  * stale token is rejected before ever reaching a write — this module
  * never substitutes the row's own current `updatedAt` for one that
  * wasn't supplied.
+ *
+ * F1.2D.2A follow-up — `isCanonicalIso`/`nextRevision` themselves now
+ * live in src/lib/quotes/revision.ts, the one shared, canonical
+ * implementation (independent review: this file's own copy and
+ * src/app/portal/(app)/quotes/actions.ts's own near-identical copy
+ * previously risked silently diverging) — see that module's own header
+ * comment for the full runtime-safety argument (including why
+ * `isCanonicalIso` accepts `unknown`, not `string`).
  */
-function isCanonicalIso(raw: string): boolean {
-  const date = new Date(raw);
-  return !Number.isNaN(date.getTime()) && date.toISOString() === raw;
-}
-
-/**
- * Strictly-monotonic replacement for Prisma's implicit `@updatedAt`
- * stamp — see issue-invoice.ts's own identical `nextUpdatedAt` doc
- * comment for why a bare `new Date()` is not safe on its own (millisecond
- * granularity; two writes completing within the same millisecond, or a
- * clock that hasn't advanced, could otherwise leave `updatedAt`
- * unchanged relative to `expectedDate`). Taking the max of the real
- * current time and `expectedDate + 1ms` guarantees the new value is
- * always strictly greater than the token this write was guarded against,
- * regardless of wall-clock behavior.
- */
-function nextRevision(expectedDate: Date, now: Date = new Date()): Date {
-  return new Date(Math.max(now.getTime(), expectedDate.getTime() + 1));
-}
 
 // ---------------------------------------------------------------------------
 // Create
@@ -411,6 +401,21 @@ export async function updateQuoteAction(
       // a zero count here must leave every persisted QuoteItem exactly
       // as it was (F1.2D.2A correction; see this function's own header
       // comment for the bug this closes).
+      //
+      // F1.2D.2A follow-up — `archivedAt` is DELIBERATELY NOT part of
+      // this guard (independent review raised this explicitly). This is
+      // existing, pre-F1.2D.2A policy, not a concurrency gap: the
+      // original (pre-this-task) updateQuoteAction never checked
+      // archivedAt either, and this model's own schema comment is
+      // explicit that "Archive is visibility, not a mutation of business
+      // meaning" — an archived DRAFT/SENT Quote has always remained
+      // fully editable. Adding an archivedAt restriction here would be
+      // inventing a NEW lifecycle rule this task is not authorized to
+      // introduce, not closing a concurrency hole. (Contrast
+      // sendQuoteAction and convertQuoteToInvoiceAction below, where
+      // blocking an archived Quote already WAS pre-existing policy
+      // before this task — their own guards restate `archivedAt: null`
+      // for exactly that reason, not this one.)
       const result = await tx.quote.updateMany({
         where: {
           id: quoteId,
@@ -732,6 +737,15 @@ export async function reopenQuoteAction(quoteId: string, expectedUpdatedAt: stri
     // [...] }` is included defensively, mirroring every other guard in
     // this module, even though a status change away from either eligible
     // value would already have moved `updatedAt` off `expectedDate` too.
+    //
+    // F1.2D.2A follow-up — `archivedAt` is DELIBERATELY NOT part of this
+    // guard either, for the identical reason given in updateQuoteAction's
+    // own follow-up comment: the original (pre-F1.2D.2A) reopenQuoteAction
+    // never checked it, and the existing Staff UI's own `canReopen` gate
+    // (quote-lifecycle-controls.tsx) never conditions on archivedAt —
+    // reopening an archived DECLINED/expired-SENT Quote has always been
+    // allowed. This task closes concurrency gaps in existing rules; it
+    // does not add a new one.
     const result = await tx.quote.updateMany({
       where: {
         id: quoteId,
@@ -827,6 +841,18 @@ export async function archiveQuoteAction(quoteId: string, expectedUpdatedAt: str
 
     const alreadyArchived = existing.archivedAt !== null;
 
+    // F1.2D.2A follow-up — no separate "expected archive state" (e.g.
+    // `archivedAt: existing.archivedAt`) condition is needed in this
+    // guard's own WHERE, formally: `archivedAt` is a plain column with
+    // no FK cascade of its own (unlike `convertedInvoiceId`, which
+    // Invoice's own `onDelete: SetNull` can change outside any
+    // `@updatedAt`-stamping write — see convertQuoteToInvoiceAction's
+    // own identical reasoning), and every write path that changes it
+    // (this function, unarchiveQuoteAction) always advances `updatedAt`
+    // in the same statement. A matched `updatedAt: expectedDate` below
+    // therefore already transitively proves `existing.archivedAt`
+    // (read moments earlier, in this same transaction) is still exactly
+    // what this write's own `data` uses it for — never stale.
     const result = await tx.quote.updateMany({
       where: { id: quoteId, organizationId, updatedAt: expectedDate },
       data: { archivedAt: existing.archivedAt ?? new Date(), updatedAt: nextRevision(expectedDate) },
@@ -876,6 +902,9 @@ export async function unarchiveQuoteAction(quoteId: string, expectedUpdatedAt: s
 
     const wasArchived = existing.archivedAt !== null;
 
+    // F1.2D.2A follow-up — see archiveQuoteAction's own identical
+    // comment: no separate "expected archive state" condition is needed
+    // here either, for the same formal reason.
     const result = await tx.quote.updateMany({
       where: { id: quoteId, organizationId, updatedAt: expectedDate },
       data: { archivedAt: null, updatedAt: nextRevision(expectedDate) },
@@ -1079,8 +1108,29 @@ export async function convertQuoteToInvoiceAction(
       // null — a new, distinct QuoteStaleVersionError/
       // "invalid_transition" path) — so the two failures are never
       // conflated into the same, potentially misleading message.
+      //
+      // F1.2D.2A follow-up — `status: "APPROVED"` and `archivedAt: null`
+      // are now restated explicitly too (independent review), mirroring
+      // sendQuoteAction's own identical defense-in-depth precedent:
+      // formally, this is redundant with `updatedAt: expectedDate` alone
+      // — status and archivedAt are plain columns with no FK cascade of
+      // their own, and every write path in this file that changes either
+      // one also always advances `updatedAt` in the same statement (see
+      // this module's own header comment's full argument), so a matched
+      // `updatedAt` already transitively proves both are still whatever
+      // the earlier `quote` read above saw. `convertedInvoiceId` is
+      // different and MUST stay independently guarded on its own merits:
+      // Invoice's own `onDelete: SetNull` relation can change it at the
+      // Postgres level (a deleted converted Invoice reverting this
+      // column to null) without that going through any Prisma
+      // `@updatedAt`-stamping application write at all — confirmed by
+      // reading Quote's own schema relation, not assumed. Restating
+      // status/archivedAt anyway, explicitly, costs nothing and matches
+      // this codebase's own established style everywhere else rather
+      // than being the one guard that relies on the revision argument
+      // silently and alone.
       const guarded = await tx.quote.updateMany({
-        where: { id: quoteId, organizationId, convertedInvoiceId: null, updatedAt: expectedDate },
+        where: { id: quoteId, organizationId, status: "APPROVED", archivedAt: null, convertedInvoiceId: null, updatedAt: expectedDate },
         data: { convertedInvoiceId: invoice.id, updatedAt: nextRevision(expectedDate) },
       });
       if (guarded.count !== 1) {

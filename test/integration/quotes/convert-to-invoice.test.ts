@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
-import { createQuoteAction, convertQuoteToInvoiceAction } from "@/app/(dashboard)/quotes/actions";
+import { createQuoteAction, convertQuoteToInvoiceAction, archiveQuoteAction, unarchiveQuoteAction } from "@/app/(dashboard)/quotes/actions";
 import { deleteInvoiceAction } from "@/app/(dashboard)/invoices/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { actAs, resetAuthMock } from "../../support/auth-mock";
@@ -199,6 +199,59 @@ describe("convertQuoteToInvoiceAction", () => {
     expect(result).toEqual({ ok: false, reason: "invalid_transition" });
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
     expect(quote.convertedInvoiceId).toBeNull();
+  });
+
+  it("F1.2D.2A follow-up — a stale revision rejected while the Quote is CURRENTLY APPROVED and UNARCHIVED (otherwise fully eligible): this independently proves the new revision guard itself, never merely the pre-existing archivedAt/status early checks masking it", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const { quoteId, updatedAt: staleToken } = await createApprovedQuote({ clientId: fixtures.clientA.id });
+
+    // A real archive -> unarchive round trip, through the real actions
+    // (never a raw DB mutation) — this is a genuine, independent
+    // business event that advances the Quote's own revision while
+    // returning it to exactly the same eligible (APPROVED, unarchived,
+    // unconverted) state `staleToken` itself was captured from. At the
+    // moment of the attempt below, EVERY early eligibility check
+    // (archivedAt === null, status === "APPROVED", clientId set) passes
+    // — the ONLY thing that can reject this attempt is the final guarded
+    // write's own `updatedAt: expectedDate` condition.
+    const archived = await archiveQuoteAction(quoteId, staleToken.toISOString());
+    expect(archived.ok).toBe(true);
+    const archivedQuote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
+    const unarchived = await unarchiveQuoteAction(quoteId, archivedQuote.updatedAt.toISOString());
+    expect(unarchived.ok).toBe(true);
+
+    const currentlyEligible = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
+    expect(currentlyEligible.status).toBe("APPROVED");
+    expect(currentlyEligible.archivedAt).toBeNull();
+    expect(currentlyEligible.clientId).toBe(fixtures.clientA.id);
+    expect(currentlyEligible.convertedInvoiceId).toBeNull();
+    // The row is genuinely, currently eligible — yet the token captured
+    // before the archive/unarchive round trip no longer matches.
+    expect(currentlyEligible.updatedAt.getTime()).not.toBe(staleToken.getTime());
+
+    const invoiceCountBefore = await prisma.invoice.count({ where: { organizationId: fixtures.orgA.id } });
+    const activityCountBefore = await prisma.activity.count({ where: { entityType: "QUOTE", entityId: quoteId, action: "CONVERTED" } });
+
+    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, staleToken.toISOString());
+    expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+
+    // No Invoice, no InvoiceLineItem, no convertedInvoiceId link, no
+    // CONVERTED Activity, and no numbering side effect survive the
+    // rolled-back transaction.
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
+    expect(quote.convertedInvoiceId).toBeNull();
+    expect(quote.status).toBe("APPROVED");
+    const invoiceCountAfter = await prisma.invoice.count({ where: { organizationId: fixtures.orgA.id } });
+    expect(invoiceCountAfter).toBe(invoiceCountBefore);
+    const activityCountAfter = await prisma.activity.count({ where: { entityType: "QUOTE", entityId: quoteId, action: "CONVERTED" } });
+    expect(activityCountAfter).toBe(activityCountBefore);
+
+    // The Quote is still genuinely convertible — a FRESH token succeeds
+    // normally, proving this was purely a revision rejection, not some
+    // other latent eligibility problem.
+    const freshToken = (await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } })).updatedAt;
+    const retried = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, freshToken.toISOString());
+    expect(retried.ok).toBe(true);
   });
 
   it("52. repeat conversion of an already-converted Quote is rejected", async () => {

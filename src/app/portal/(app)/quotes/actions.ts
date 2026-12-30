@@ -8,6 +8,7 @@ import { createActivity } from "@/lib/activity/create-activity";
 import { buildQuoteStatusChangeMetadata } from "@/lib/activity/quote-metadata";
 import { isQuoteConverted, isQuoteExpired } from "@/lib/quotes/status";
 import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
+import { isCanonicalIso, nextRevision } from "@/lib/quotes/revision";
 
 /**
  * Quotes / Estimates Phase 4 (Client Portal approval/decline). Both
@@ -50,27 +51,15 @@ export type PortalQuoteDecisionResult =
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: "invalid_transition" };
 
-function isCanonicalIso(raw: string): boolean {
-  const date = new Date(raw);
-  return !Number.isNaN(date.getTime()) && date.toISOString() === raw;
-}
-
 /**
- * Strictly-monotonic replacement for Prisma's implicit `@updatedAt`
- * stamp — mirrors src/app/(dashboard)/quotes/actions.ts's own identical
- * `nextRevision()` (F1.2D.2A); duplicated locally rather than imported,
- * matching this codebase's own established per-module small-helper
- * convention (e.g. `isCanonicalIso` itself, already duplicated this way
- * across several Invoice modules).
- */
-function nextRevision(expectedDate: Date, now: Date = new Date()): Date {
-  return new Date(Math.max(now.getTime(), expectedDate.getTime() + 1));
-}
-
-/**
- * `expectedUpdatedAt` (F1.2D.2A) — the exact ISO string of this Quote's
- * own `updatedAt` as the Portal detail page last rendered it, required
- * on every decision. Closes "a stale decision against a Quote that was
+ * `expectedUpdatedAt` (F1.2D.2A) — `isCanonicalIso`/`nextRevision`
+ * themselves now live in src/lib/quotes/revision.ts, the one shared,
+ * canonical implementation Staff and Portal both import (F1.2D.2A
+ * follow-up — independent review: this file's own previously-duplicated
+ * copy risked silently diverging from quotes/actions.ts's own). The
+ * exact ISO string of this Quote's own `updatedAt` as the Portal detail
+ * page last rendered it, required on every decision. Closes "a stale
+ * decision against a Quote that was
  * edited, returned to DRAFT, and subsequently issued again": SENT alone
  * cannot distinguish two different issued revisions of the same row,
  * but `updatedAt` always changes across that round trip (the DRAFT->SENT
@@ -124,6 +113,16 @@ async function transitionPortalQuote(
       return "invalid_transition" as const;
     }
 
+    // F1.2D.2A follow-up — no explicit `convertedInvoiceId: null`
+    // condition is needed in this guard, formally: conversion only ever
+    // starts from status "APPROVED" (convertQuoteToInvoiceAction's own
+    // eligibility check), and no code path ever moves a Quote back from
+    // APPROVED to SENT — there is no "un-approve" transition anywhere in
+    // this domain. A row with `convertedInvoiceId` set therefore can
+    // never also have `status: "SENT"`, which this guard already
+    // requires explicitly; the two conditions are structurally mutually
+    // exclusive by construction of the state machine, not merely by
+    // coincidence of today's data.
     const decidedAt = new Date();
     const result = await tx.quote.updateMany({
       where: { id: quoteId, clientId, organizationId, status: "SENT", archivedAt: null, updatedAt: expectedDate },

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { createLeadAction, convertLeadToClientAction } from "@/app/(dashboard)/leads/actions";
-import { createQuoteAction } from "@/app/(dashboard)/quotes/actions";
+import { createQuoteAction, updateQuoteAction, sendQuoteAction } from "@/app/(dashboard)/quotes/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { actAs, resetAuthMock } from "../../support/auth-mock";
 
@@ -202,5 +202,162 @@ describe("Lead -> Client conversion reconciles attached Quotes", () => {
 
     const after = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
     expect(after.clientId).toBe(firstConversion.clientId);
+  });
+
+  // F1.2D.2A follow-up — the reconciliation step must advance each
+  // affected Quote's own `updatedAt` STRICTLY past its own previous
+  // value, never relying on a bare Prisma `@updatedAt` "now()" stamp
+  // (which cannot guarantee that against a row already pushed ahead of
+  // the wall clock, or one updated in the exact same millisecond this
+  // reconciliation itself runs in). These use controlled, directly-set
+  // timestamps — never a real sleep — to make both edge cases
+  // deterministic.
+
+  it("F1.2D.2A — a Quote whose own updatedAt already equals the current real-wall-clock millisecond still ends up with a STRICTLY greater revision after reconciliation", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${NAME_PREFIX}-SameMillisecond-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const leadId = leadResult.leadId;
+
+    const quoteResult = await createQuoteAction(baseQuoteInput({ leadId }));
+    expect(quoteResult.ok).toBe(true);
+    if (!quoteResult.ok) return;
+
+    // Forced to the exact current instant, down to the millisecond —
+    // TIMESTAMP(3) truncates to millisecond precision, so this is a
+    // genuine, deterministic "same millisecond as whatever `now()` the
+    // reconciliation itself computes a moment later" collision, not a
+    // probabilistic one.
+    const collided = await prisma.quote.update({ where: { id: quoteResult.quoteId }, data: { updatedAt: new Date() } });
+
+    const conversionResult = await convertLeadToClientAction(leadId);
+    expect(conversionResult.ok).toBe(true);
+    if (!conversionResult.ok) return;
+
+    const after = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
+    expect(after.clientId).toBe(conversionResult.clientId);
+    expect(after.updatedAt.getTime()).toBeGreaterThan(collided.updatedAt.getTime());
+
+    // The strongest, most direct proof: a revision token captured at
+    // the pre-reconciliation (collided) value must be rejected by the
+    // real guarded write afterward — never silently valid again.
+    const staleAttempt = await updateQuoteAction(
+      quoteResult.quoteId,
+      collided.updatedAt.toISOString(),
+      baseQuoteInput({ clientId: conversionResult.clientId, title: "Should never apply" }),
+    );
+    expect(staleAttempt.ok).toBe(false);
+    if (staleAttempt.ok) return;
+    expect(staleAttempt.reason).toBe("conflict");
+  });
+
+  it("F1.2D.2A — a Quote whose own updatedAt was already pushed AHEAD of the real wall clock (by an earlier nextRevision()-style write) still ends up with a STRICTLY greater revision — never silently reverted to a lower 'now()' stamp, and the previously-issued stale token never becomes valid again", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${NAME_PREFIX}-FutureSkew-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const leadId = leadResult.leadId;
+
+    const quoteResult = await createQuoteAction(baseQuoteInput({ leadId }));
+    expect(quoteResult.ok).toBe(true);
+    if (!quoteResult.ok) return;
+
+    // Simulates the exact scenario nextRevision()'s own `max(now,
+    // expected + 1ms)` can produce under rapid successive writes: this
+    // row's own `updatedAt` is already several seconds AHEAD of the
+    // real current wall clock.
+    const pushedAheadAt = new Date(Date.now() + 5000);
+    const pushedAhead = await prisma.quote.update({ where: { id: quoteResult.quoteId }, data: { updatedAt: pushedAheadAt } });
+    expect(pushedAhead.updatedAt.getTime()).toBeGreaterThan(Date.now());
+
+    const conversionResult = await convertLeadToClientAction(leadId);
+    expect(conversionResult.ok).toBe(true);
+    if (!conversionResult.ok) return;
+
+    const after = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
+    expect(after.clientId).toBe(conversionResult.clientId);
+    // The critical assertion: strictly greater than the ALREADY-pushed-
+    // ahead value, not merely greater than "now" (a bare `now()` stamp
+    // here would have been LESS than pushedAheadAt, the exact defect
+    // this closes).
+    expect(after.updatedAt.getTime()).toBeGreaterThan(pushedAheadAt.getTime());
+
+    const staleAttempt = await updateQuoteAction(
+      quoteResult.quoteId,
+      pushedAhead.updatedAt.toISOString(),
+      baseQuoteInput({ clientId: conversionResult.clientId, title: "Should never apply" }),
+    );
+    expect(staleAttempt.ok).toBe(false);
+    if (staleAttempt.ok) return;
+    expect(staleAttempt.reason).toBe("conflict");
+  });
+
+  it("F1.2D.2A — multiple Quotes on the same Lead, each with a DIFFERENT starting revision (including one pushed ahead of the wall clock), all reconcile with their OWN strictly-advanced revision", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${NAME_PREFIX}-MixedRevisions-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const leadId = leadResult.leadId;
+
+    const quoteA = await createQuoteAction(baseQuoteInput({ leadId }));
+    const quoteB = await createQuoteAction(baseQuoteInput({ leadId }));
+    const quoteC = await createQuoteAction(baseQuoteInput({ leadId }));
+    expect(quoteA.ok && quoteB.ok && quoteC.ok).toBe(true);
+    if (!quoteA.ok || !quoteB.ok || !quoteC.ok) return;
+
+    const beforeA = await prisma.quote.findUniqueOrThrow({ where: { id: quoteA.quoteId } }); // ordinary past revision
+    const beforeB = await prisma.quote.update({ where: { id: quoteB.quoteId }, data: { updatedAt: new Date() } }); // same-millisecond collision
+    const beforeC = await prisma.quote.update({ where: { id: quoteC.quoteId }, data: { updatedAt: new Date(Date.now() + 5000) } }); // pushed ahead
+
+    const conversionResult = await convertLeadToClientAction(leadId);
+    expect(conversionResult.ok).toBe(true);
+    if (!conversionResult.ok) return;
+
+    const [afterA, afterB, afterC] = await Promise.all([
+      prisma.quote.findUniqueOrThrow({ where: { id: quoteA.quoteId } }),
+      prisma.quote.findUniqueOrThrow({ where: { id: quoteB.quoteId } }),
+      prisma.quote.findUniqueOrThrow({ where: { id: quoteC.quoteId } }),
+    ]);
+    expect(afterA.clientId).toBe(conversionResult.clientId);
+    expect(afterB.clientId).toBe(conversionResult.clientId);
+    expect(afterC.clientId).toBe(conversionResult.clientId);
+    expect(afterA.updatedAt.getTime()).toBeGreaterThan(beforeA.updatedAt.getTime());
+    expect(afterB.updatedAt.getTime()).toBeGreaterThan(beforeB.updatedAt.getTime());
+    expect(afterC.updatedAt.getTime()).toBeGreaterThan(beforeC.updatedAt.getTime());
+  });
+
+  it("F1.2D.2A — stale Issue after Lead reconciliation: a token captured by a Staff member's page BEFORE the Lead converted (bumping the Quote's own revision while filling clientId) is rejected by sendQuoteAction afterward", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const leadResult = await createLeadAction({ name: `${NAME_PREFIX}-StaleIssue-Lead` });
+    expect(leadResult.ok).toBe(true);
+    if (!leadResult.ok) return;
+    const leadId = leadResult.leadId;
+
+    const quoteResult = await createQuoteAction(baseQuoteInput({ leadId, validUntil: "2099-01-01" }));
+    expect(quoteResult.ok).toBe(true);
+    if (!quoteResult.ok) return;
+
+    // The Staff member's edit page loads the still-Lead-only DRAFT
+    // Quote and captures this exact (soon-to-be-stale) token.
+    const staleToken = (await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } })).updatedAt.toISOString();
+
+    // The Lead converts in a genuinely separate flow, reconciling this
+    // Quote's own clientId and — per this task's own fix — strictly
+    // advancing its revision in the process.
+    const conversionResult = await convertLeadToClientAction(leadId);
+    expect(conversionResult.ok).toBe(true);
+    if (!conversionResult.ok) return;
+
+    // The Staff member, still on their original page, clicks Issue.
+    const result = await sendQuoteAction(quoteResult.quoteId, staleToken);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("invalid_transition");
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteResult.quoteId } });
+    expect(quote.status).toBe("DRAFT"); // never issued behind the reconciliation's own back
+    expect(quote.sentAt).toBeNull();
+    expect(quote.clientId).toBe(conversionResult.clientId); // the reconciliation's own write is intact
   });
 });

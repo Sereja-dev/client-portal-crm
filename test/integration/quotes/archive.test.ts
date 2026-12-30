@@ -121,6 +121,33 @@ describe("archiveQuoteAction / unarchiveQuoteAction", () => {
     expect(activities).toHaveLength(1);
   });
 
+  it("F1.2D.2A — the Unarchive sibling of scenario O: duplicate Unarchive attempts using the SAME stale token — only the first succeeds, the second safely reports a conflict", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const beforeArchive = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    const archived = await archiveQuoteAction(created.quoteId, beforeArchive.updatedAt.toISOString());
+    expect(archived.ok).toBe(true);
+
+    const staleToken = (await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } })).updatedAt.toISOString();
+    const first = await unarchiveQuoteAction(created.quoteId, staleToken);
+    expect(first.ok).toBe(true);
+    const second = await unarchiveQuoteAction(created.quoteId, staleToken);
+    expect(second.ok).toBe(false);
+    if (second.ok) return;
+    expect(second.reason).toBe("conflict");
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.archivedAt).toBeNull();
+    const activities = await prisma.activity.findMany({
+      where: { entityType: "QUOTE", entityId: created.quoteId, action: "UPDATED" },
+    });
+    // One for the archive above, one for this unarchive — never a second
+    // for the rejected duplicate unarchive attempt.
+    expect(activities).toHaveLength(2);
+  });
+
   it("archive/unarchive works regardless of stored status — an APPROVED/converted Quote may still be archived", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));

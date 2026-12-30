@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { createQuoteAction, updateQuoteAction } from "@/app/(dashboard)/quotes/actions";
-import { approvePortalQuoteAction } from "@/app/portal/(app)/quotes/actions";
+import { approvePortalQuoteAction, declinePortalQuoteAction } from "@/app/portal/(app)/quotes/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { actAs, setMockAuthUser, resetAuthMock } from "../../support/auth-mock";
 
@@ -228,6 +228,44 @@ describe("updateQuoteAction", () => {
     expect(result.reason).toBe("not_found");
   });
 
+  it("F1.2D.2A — organization isolation holds even with the foreign Quote's OWN genuinely-current (never stale) token: tenant scoping, not token freshness, is what rejects this", async () => {
+    actAs(fixtures.orgBOwner, fixtures.orgB.id);
+    const foreignCreated = await createQuoteAction(baseInput({ clientId: fixtures.clientB.id }));
+    expect(foreignCreated.ok).toBe(true);
+    if (!foreignCreated.ok) return;
+    const foreignQuote = await prisma.quote.findUniqueOrThrow({ where: { id: foreignCreated.quoteId } });
+    resetAuthMock();
+
+    actAs(fixtures.owner, fixtures.orgA.id);
+    // The foreign Quote's own exact, currently-valid token — not an
+    // arbitrary or stale one — to isolate the variable this test is
+    // actually about: isolation must hold regardless of token freshness.
+    const result = await updateQuoteAction(foreignCreated.quoteId, foreignQuote.updatedAt.toISOString(), baseInput({ clientId: fixtures.clientA.id }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("not_found");
+
+    resetAuthMock();
+    actAs(fixtures.orgBOwner, fixtures.orgB.id);
+    const unchanged = await prisma.quote.findUniqueOrThrow({ where: { id: foreignCreated.quoteId } });
+    expect(unchanged.clientId).toBe(fixtures.clientB.id);
+  });
+
+  it("F1.2D.2A — a genuinely malformed revision token (not merely stale — not a canonical ISO string at all) is rejected safely, with no thrown exception and no write", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    for (const malformed of ["not-a-date", "", "2026-01-01", "123456789", "2026-01-01T00:00:00+00:00"]) {
+      const result = await updateQuoteAction(created.quoteId, malformed, baseInput({ clientId: fixtures.clientA.id, title: "Should never apply" }));
+      expect(result).toEqual({ ok: false, reason: "conflict" });
+    }
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.title).not.toBe("Should never apply");
+  });
+
   // Deliberately the LAST test in this file — see create.test.ts's own
   // comment on this same ordering discipline: a genuine, real Postgres
   // unique-constraint violation mid-transaction (even one this action
@@ -362,5 +400,46 @@ describe("updateQuoteAction", () => {
     expect(quote.status).toBe("APPROVED");
     expect(quote.approvedAt).not.toBeNull();
     expect(quote.title).not.toBe("Should never apply");
+  });
+
+  it("F1.2D.2A — scenario F: a stale Staff Save cannot silently overwrite a Portal DECLINE (the sibling of the highest-severity approval scenario above)", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const sentToken = (await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } })).updatedAt.toISOString();
+
+    resetAuthMock();
+    setMockAuthUser({ id: fixtures.portalUser.id, email: fixtures.portalUser.email });
+    const decline = await declinePortalQuoteAction(created.quoteId, sentToken);
+    expect(decline).toEqual({ ok: true });
+    resetAuthMock();
+
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const result = await updateQuoteAction(created.quoteId, sentToken, baseInput({ clientId: fixtures.clientA.id, title: "Should never apply" }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("immutable"); // caught by the pre-existing DECLINED early check, same reasoning as the approval variant
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.status).toBe("DECLINED");
+    expect(quote.declinedAt).not.toBeNull();
+    expect(quote.title).not.toBe("Should never apply");
+  });
+
+  it("F1.2D.2A follow-up — existing, pre-F1.2D.2A policy preserved: an ARCHIVED DRAFT Quote remains fully editable (Archive is visibility only, never a lifecycle restriction) — the revision guard still applies normally", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const archived = await prisma.quote.update({ where: { id: created.quoteId }, data: { archivedAt: new Date() } });
+
+    const result = await updateQuoteAction(created.quoteId, archived.updatedAt.toISOString(), baseInput({ clientId: fixtures.clientA.id, title: "Edited while archived" }));
+    expect(result.ok).toBe(true);
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.title).toBe("Edited while archived");
+    expect(quote.archivedAt).not.toBeNull(); // archive state itself is untouched by an edit
   });
 });
