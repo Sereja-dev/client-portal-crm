@@ -169,6 +169,8 @@ export function QuoteForm({
   onPendingChange,
   onConflictChange,
   disabled: externalDisabled = false,
+  onAcquireLock,
+  onReleaseLock,
 }: {
   action: (input: QuoteWritableInput) => Promise<CreateQuoteResult | UpdateQuoteResult>;
   leads: QuoteTargetOption[];
@@ -238,6 +240,25 @@ export function QuoteForm({
    * is unaffected.
    */
   disabled?: boolean;
+  /**
+   * F1.2D.2B — a synchronous, shared mutual-exclusion claim between this
+   * form's own Save and a sibling QuoteSendControl's Issue (only
+   * QuoteDraftPanel passes these; every other caller leaves them
+   * undefined and this form falls back to protecting only itself — see
+   * `submitLockRef` below). `onPendingChange`/`disabled` already
+   * coordinate the two once each side's own `useTransition` pending flag
+   * has propagated up through an effect and back down as a prop — but
+   * that path is never faster than a render, and a user's own next
+   * click/Enter-press can land inside that same gap (independent review
+   * §5). `onAcquireLock` is called synchronously, at the very top of the
+   * handler, before anything else runs, and must return `false` without
+   * side effects whenever the other side already holds it; `onReleaseLock`
+   * must be called exactly once for every acquire that did not end in a
+   * navigate-away success (see handleSubmit's own comment on why a
+   * successful Save deliberately never releases it).
+   */
+  onAcquireLock?: (kind: "save" | "issue") => boolean;
+  onReleaseLock?: () => void;
 }) {
   const router = useRouter();
   const { showToast } = useToast();
@@ -430,19 +451,40 @@ export function QuoteForm({
   const unsavedChangesScope = useUnsavedChangesScope();
   useReportDirtyState(isDirty);
 
+  // F1.2D.2B — a plain ref, not state: must take effect synchronously,
+  // inside the very first handleSubmit call, before React has any
+  // opportunity to re-render with `pending` true. `pending` itself (from
+  // useTransition) only ever reflects that re-render, one commit after
+  // the fact — relying on it alone to block a second, near-simultaneous
+  // Enter-press or click would leave exactly the gap independent review
+  // §5 describes. Always present (unlike `onAcquireLock`/`onReleaseLock`
+  // below) so this form protects itself even when no sibling Issue
+  // control exists to coordinate with (QuoteSentPanel's own standalone
+  // usage, new/page.tsx, duplicate/page.tsx).
+  const submitLockRef = useRef(false);
+
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    // F1.2D.2A follow-up — this guard is load-bearing, not merely
+    // F1.2D.2A/F1.2D.2B — both guards are load-bearing, not merely
     // defense-in-depth: a <form>'s own implicit submission (pressing
     // Enter inside a text input) invokes this handler directly,
-    // independent of the Submit button's own `disabled` attribute. Once
-    // a conflict is unresolved, no submission path — click or keyboard —
-    // may proceed until the explicit reload below has run.
-    if (conflict) return;
+    // independent of the Submit button's own `disabled` attribute and
+    // independent of the fieldset `disabled` driven by `pending` below
+    // (same one-render-late problem). Once a conflict is unresolved, or
+    // this exact request is already outstanding, no submission path —
+    // click or keyboard — may proceed.
+    if (conflict || submitLockRef.current) return;
+    // Cross-component half of the same synchronous claim — see this
+    // prop's own doc comment. Checked before touching any local state,
+    // so a click that loses the race leaves nothing to undo.
+    if (onAcquireLock && !onAcquireLock("save")) return;
+    submitLockRef.current = true;
     dismissErrors();
 
     if (!targetType) {
       setFieldErrors({ target: "Select a lead or a client." });
+      submitLockRef.current = false;
+      onReleaseLock?.();
       return;
     }
 
@@ -475,9 +517,18 @@ export function QuoteForm({
         // clicked or the transition started (see the validation/rate-
         // limit/etc. branches below, none of which touch this).
         unsavedChangesScope?.setIsDirty(false);
+        // F1.2D.2B — deliberately never releases submitLockRef/
+        // onReleaseLock on this path: this component is navigating away
+        // (router.push below) and must never again become editable on
+        // the outgoing page in the gap between this resolving and that
+        // navigation actually landing (independent review §3's own
+        // explicit requirement). Every other branch below is a genuine
+        // stay-on-this-page outcome and releases both.
         router.push(withToast("/quotes", successToast));
         return;
       }
+      submitLockRef.current = false;
+      onReleaseLock?.();
       switch (result.reason) {
         case "validation":
           setFieldErrors(result.fieldErrors);
@@ -535,6 +586,25 @@ export function QuoteForm({
     window.location.reload();
   }
 
+  // F1.2D.2B — every editable control below is wrapped in a single
+  // native <fieldset disabled={locked}>, which the HTML disabling
+  // algorithm cascades through automatically to every native form
+  // control it contains, at any nesting depth (including each
+  // InvoiceLineItemRow's own already-existing inner <fieldset>, and the
+  // SearchableSelect/CurrencySelect/Select/Input/Textarea primitives,
+  // every one of which renders a native input/select/textarea/button at
+  // its root) — with no change needed to any of those shared components.
+  // `pending` (this form's own Save in flight) and `conflict` close the
+  // gaps independent review §3 and §6 describe; `externalDisabled`
+  // (QuoteDraftPanel's own `issuePending`) is what keeps this form inert
+  // for the whole duration of a sibling Issue request, not merely its
+  // own Submit button (§4's "no temporary unlock of the outgoing Draft
+  // form" applies to every field, not only Submit). The conflict banner
+  // and its own "Load latest version" action are rendered OUTSIDE this
+  // fieldset deliberately — see §6's own explicit requirement not to
+  // disable conflict-recovery controls through a parent fieldset.
+  const locked = pending || externalDisabled || conflict;
+
   return (
     // Forms Improvement Slice B2 — mirrors InvoiceForm's own identical
     // two-column live-preview layout exactly (grid-cols-1 base so the
@@ -544,6 +614,7 @@ export function QuoteForm({
     // stacks below the form on narrower viewports.
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 lg:items-start">
       <form onSubmit={handleSubmit} className="space-y-6">
+        <fieldset disabled={locked} className="min-w-0 space-y-6">
         <fieldset className="space-y-3" aria-describedby={fieldErrors.target ? "target-error" : undefined}>
           <legend className="text-text-secondary block text-sm font-medium">
             Quote for<span className="text-danger ml-0.5" aria-hidden="true">*</span>
@@ -837,6 +908,7 @@ export function QuoteForm({
             aria-describedby={fieldErrors.notes ? "notes-error" : undefined}
           />
         </FormField>
+        </fieldset>
 
         {/*
          * F1.2D.2A follow-up — a persistent, accessible conflict banner

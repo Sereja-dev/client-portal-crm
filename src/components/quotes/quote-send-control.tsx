@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useTransition } from "react";
+import { useEffect, useRef, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/toast/toast-provider";
@@ -33,6 +33,8 @@ export function QuoteSendControl({
   disabled = false,
   recipientType,
   onPendingChange,
+  onAcquireLock,
+  onReleaseLock,
 }: {
   quoteId: string;
   /** F1.2D.2A — this Quote's own `updatedAt` as the edit page rendered it; see sendQuoteAction's own doc comment for the full revision-token mechanism this closes (stale issuance after a concurrent edit/archive/reopen). */
@@ -62,6 +64,13 @@ export function QuoteSendControl({
    * so only the PDF download remains as the actual way to share it.
    */
   recipientType: "CLIENT" | "LEAD";
+  /**
+   * F1.2D.2B — the same synchronous, shared mutual-exclusion claim
+   * QuoteForm's own identical props document in full; QuoteDraftPanel is
+   * this control's only caller and always supplies both.
+   */
+  onAcquireLock?: (kind: "save" | "issue") => boolean;
+  onReleaseLock?: () => void;
 }) {
   const router = useRouter();
   const { showToast } = useToast();
@@ -71,14 +80,34 @@ export function QuoteSendControl({
     onPendingChange?.(pending);
   }, [pending, onPendingChange]);
 
+  // F1.2D.2B — mirrors QuoteForm's own identical `submitLockRef`: a
+  // plain ref, not state, so a second rapid click (true double-click, or
+  // a click landing in the gap before `pending` itself has re-rendered)
+  // is rejected synchronously, inside this exact call, rather than
+  // relying on the Button's own `disabled` prop having already committed.
+  const issueLockRef = useRef(false);
+
   function run() {
+    if (disabled || issueLockRef.current) return;
+    if (onAcquireLock && !onAcquireLock("issue")) return;
+    issueLockRef.current = true;
     startTransition(async () => {
       const result = await sendQuoteAction(quoteId, expectedUpdatedAt);
       if (result.ok) {
         showToast("Quote issued");
+        // F1.2D.2B — deliberately never releases issueLockRef/
+        // onReleaseLock on this path, mirroring QuoteForm's own identical
+        // successful-Save reasoning: router.refresh() re-renders this
+        // whole page from the server (swapping this Draft surface for
+        // the read-only Issued view entirely), and this control must
+        // never briefly become re-clickable on the outgoing Draft page
+        // in the gap before that re-render actually lands (independent
+        // review §4's own explicit "do not temporarily unlock" requirement).
         router.refresh();
         return;
       }
+      issueLockRef.current = false;
+      onReleaseLock?.();
       if (result.reason === "rate_limited") {
         showToast(RATE_LIMIT_MESSAGE, "error");
       } else {

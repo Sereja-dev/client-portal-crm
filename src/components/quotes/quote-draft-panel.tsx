@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { QuoteForm, type QuoteFormDefaults, type QuoteTargetOption } from "./quote-form";
 import { QuoteSendControl } from "./quote-send-control";
 import type { CreateQuoteResult, UpdateQuoteResult } from "@/app/(dashboard)/quotes/actions";
@@ -56,6 +56,19 @@ import type { QuoteWritableInput } from "@/lib/validation/quote";
  * of this race (two different sessions, not just two buttons in one
  * mount) is a server-side optimistic-concurrency gap outside what a
  * client-only change can close.
+ *
+ * F1.2D.2B — `operationLockRef` closes the one gap the paragraph above
+ * still leaves open: `dirty`/`formPending`/`issuePending` are all
+ * ordinary state, fed by an effect reacting to each child's own
+ * `pending` flag — correct eventually, but never faster than a render.
+ * A user's next click or Enter-press can land inside that exact gap
+ * (independent review §5). This ref is claimed synchronously, by
+ * whichever of Save/Issue's own handler runs first, before either one
+ * touches any state at all, so the other side's own same-tick attempt
+ * sees it already held and bails immediately — no render, no effect,
+ * no timing dependency. A plain per-mount ref, not a global lock: it
+ * lives and dies with this one panel instance, exactly like `dirty`/
+ * `formPending`/`issuePending` already do.
  */
 export function QuoteDraftPanel({
   quoteId,
@@ -88,6 +101,16 @@ export function QuoteDraftPanel({
   // allowed to run on it either until the explicit "Load latest
   // version" reload resolves it.
   const [saveConflict, setSaveConflict] = useState(false);
+  const operationLockRef = useRef<"save" | "issue" | null>(null);
+
+  function acquireLock(kind: "save" | "issue"): boolean {
+    if (operationLockRef.current !== null) return false;
+    operationLockRef.current = kind;
+    return true;
+  }
+  function releaseLock() {
+    operationLockRef.current = null;
+  }
 
   return (
     <>
@@ -105,6 +128,8 @@ export function QuoteDraftPanel({
         onPendingChange={setFormPending}
         onConflictChange={setSaveConflict}
         disabled={issuePending}
+        onAcquireLock={acquireLock}
+        onReleaseLock={releaseLock}
       />
       <QuoteSendControl
         quoteId={quoteId}
@@ -112,6 +137,8 @@ export function QuoteDraftPanel({
         recipientType={recipientType}
         disabled={dirty || formPending || saveConflict}
         onPendingChange={setIssuePending}
+        onAcquireLock={acquireLock}
+        onReleaseLock={releaseLock}
       />
     </>
   );

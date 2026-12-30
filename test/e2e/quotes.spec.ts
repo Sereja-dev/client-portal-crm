@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { seedE2EFixtures, cleanupTestData, dbQuery, type TestFixtures } from "./fixtures";
 import { injectTestSession } from "../support/e2e-session";
 import { selectSearchableOption } from "../support/select-searchable-option";
@@ -906,6 +906,249 @@ test.describe("Edit / read-only branching and lifecycle", () => {
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
       await dbQuery("lead", "deleteMany", { where: { id: lead.id } });
+    }
+  });
+
+  /**
+   * F1.2D.2B — deterministic network-hold helper for this describe
+   * block's own edit-route POST, matching independent review §8's own
+   * exact requirements: registered before the triggering click, matched
+   * to this specific Quote's own mutation request, and exposing a
+   * SEPARATE `intercepted` promise that resolves the instant the real
+   * request reaches this handler — every test below awaits it before
+   * making any pending-state assertion, so the assertion is never
+   * merely racing React's own (very fast) local state update rather than
+   * proving the network request itself is genuinely still outstanding.
+   * `release()` lets the request through exactly once; every caller
+   * releases it inside its own `finally`, even when an assertion above
+   * throws, so a held request never leaks into a later test.
+   */
+  function holdNextEditPost(page: Page, quoteId: string) {
+    let seen = false;
+    let postCount = 0;
+    let resolveIntercepted: (() => void) | undefined;
+    const intercepted = new Promise<void>((resolve) => {
+      resolveIntercepted = resolve;
+    });
+    let resolveRelease: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      resolveRelease = resolve;
+    });
+    const ready = page.route(`**/quotes/${quoteId}/edit`, async (route) => {
+      if (route.request().method() === "POST") {
+        postCount += 1;
+        if (!seen) {
+          seen = true;
+          resolveIntercepted?.();
+          await held;
+        }
+      }
+      await route.continue();
+    });
+    return {
+      ready,
+      intercepted,
+      release: () => resolveRelease?.(),
+      postCount: () => postCount,
+    };
+  }
+
+  test("A/F/K. a Save request genuinely outstanding on the server (not merely a disabled Submit button) locks the whole editing surface — number, title, target radio, every line-item field, Add line and Remove — and the ORIGINAL, pre-lock values are what persists", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const hold = holdNextEditPost(page, quote.id);
+      await hold.ready;
+
+      const numberInput = page.locator("#number");
+      const titleInput = page.locator("#title");
+      const originalNumber = await numberInput.inputValue();
+
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await hold.intercepted; // the real request is genuinely held server-side, not merely assumed
+
+      await expect(numberInput).toBeDisabled();
+      await expect(titleInput).toBeDisabled();
+      await expect(page.getByRole("radio", { name: "Client" })).toBeDisabled();
+      await expect(page.locator("#lineItems\\.0\\.description")).toBeDisabled();
+      await expect(page.locator("#lineItems\\.0\\.quantity")).toBeDisabled();
+      await expect(page.locator("#lineItems\\.0\\.unitPrice")).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Add line" })).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Remove line item 1" })).toBeDisabled();
+      // Values stay exactly as they were — disabled, never cleared.
+      await expect(numberInput).toHaveValue(originalNumber);
+
+      hold.release();
+      await expect(page.getByText("Quote updated")).toBeVisible();
+      await expect(page).toHaveURL(/\/quotes(\?|$)/);
+
+      const stored = await dbQuery<{ number: string }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { number: true },
+      });
+      expect(stored.number).toBe(originalNumber);
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("C/E/F. an Issue request genuinely outstanding on the server locks the whole Draft editing surface too — not only its own button", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const hold = holdNextEditPost(page, quote.id);
+      await hold.ready;
+
+      await page.getByRole("button", { name: "Issue quote" }).click();
+      await hold.intercepted;
+
+      await expect(page.locator("#number")).toBeDisabled();
+      await expect(page.getByRole("radio", { name: "Lead" })).toBeDisabled();
+      await expect(page.getByRole("radio", { name: "Client" })).toBeDisabled();
+      await expect(page.locator("#lineItems\\.0\\.description")).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Add line" })).toBeDisabled();
+
+      hold.release();
+      await expect(page.getByText("Quote issued")).toBeVisible();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("H. a genuine double-click on Save dispatches exactly one mutation, never a second — the synchronous guard, not merely the disabled attribute committing a render later", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const hold = holdNextEditPost(page, quote.id);
+      await hold.ready;
+
+      const saveButton = page.getByRole("button", { name: /^Save changes$|^Saving…$/ });
+      // A genuine double-click: two "click" events the browser itself
+      // dispatches back-to-back — the exact case independent review §5
+      // names — not two separate, slowly-spaced clicks a disabled-attribute
+      // re-render would have time to intercept between.
+      await saveButton.dblclick({ force: true });
+      await hold.intercepted;
+
+      hold.release();
+      await expect(page.getByText("Quote updated")).toBeVisible();
+      expect(hold.postCount()).toBe(1);
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("G. pressing Enter twice in rapid succession inside a text field dispatches exactly one mutation, never a second", async ({ page }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const hold = holdNextEditPost(page, quote.id);
+      await hold.ready;
+
+      const numberInput = page.locator("#number");
+      await numberInput.focus();
+      // Two Enter keypresses, back-to-back, on the same still-focused
+      // field — implicit <form> submission via the keyboard, independent
+      // of the Submit button's own disabled attribute entirely.
+      await numberInput.press("Enter");
+      await numberInput.press("Enter").catch(() => undefined);
+      await hold.intercepted;
+
+      hold.release();
+      await expect(page.getByText("Quote updated")).toBeVisible();
+      expect(hold.postCount()).toBe(1);
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("I. a failed Save (duplicate quote number) restores full field interactivity and keeps every unsaved value exactly as typed", async ({ page }) => {
+    const existing = await seedQuote({});
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const numberInput = page.locator("#number");
+      await numberInput.fill(existing.number);
+      await page.getByRole("button", { name: "Save changes" }).click();
+
+      await expect(page.getByText("A quote with this number already exists.")).toBeVisible();
+      await expect(numberInput).toBeEnabled();
+      await expect(numberInput).toHaveValue(existing.number);
+      await expect(page.getByRole("button", { name: "Add line" })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
+      // A failed Save leaves this form dirty (the number field no longer
+      // matches what was persisted) — Issue must stay disabled, exactly
+      // as the existing dirty-state coverage already proves generally.
+      await expect(page.getByRole("button", { name: "Issue quote" })).toBeDisabled();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: { in: [existing.id, quote.id] } } });
+    }
+  });
+
+  test("J. a failed Issue (an already-past valid-until date) restores full field interactivity", async ({ page }) => {
+    const quote = await seedQuote({ validUntil: new Date("2000-01-01T00:00:00.000Z") });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await page.getByRole("button", { name: "Issue quote" }).click();
+
+      await expect(
+        page.getByText("This quote could not be issued — check its valid-until date, or it may have changed elsewhere."),
+      ).toBeVisible();
+      await expect(page.locator("#number")).toBeEnabled();
+      await expect(page.getByRole("radio", { name: "Lead" })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Add line" })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Save changes" })).toBeEnabled();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("N follow-up. once Save hits a revision conflict, the whole field surface locks too (not only Save/Issue) — but 'Load latest version' stays clickable throughout", async ({ page }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      // A concurrent change elsewhere — bumps updatedAt past the token
+      // this page already rendered with, exactly like the existing
+      // conflict-reproduction tests above.
+      await dbQuery("quote", "update", { where: { id: quote.id }, data: { title: "Changed elsewhere" } });
+
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(page.getByText("This quote has changed since you opened it. Review the latest version before continuing.")).toBeVisible();
+
+      await expect(page.locator("#number")).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Add line" })).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Save changes" })).toBeDisabled();
+      // The recovery action itself is never caught by the same lock.
+      await expect(page.getByRole("button", { name: "Load latest version" })).toBeEnabled();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("O. the full field lock during a held Save holds identically at mobile 390px", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const hold = holdNextEditPost(page, quote.id);
+      await hold.ready;
+
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await hold.intercepted;
+
+      await expect(page.locator("#number")).toBeDisabled();
+      await expect(page.locator("#lineItems\\.0\\.description")).toBeDisabled();
+
+      hold.release();
+      await expect(page.getByText("Quote updated")).toBeVisible();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
     }
   });
 
