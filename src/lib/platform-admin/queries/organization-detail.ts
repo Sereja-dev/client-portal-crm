@@ -1,3 +1,4 @@
+import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requirePlatformAdmin } from "@/lib/platform-admin/authorization";
 import type { Role } from "@/generated/prisma/enums";
@@ -18,6 +19,36 @@ const PREVIEW_TAKE = 10;
 const RECENT_ADMIN_ACTIONS_TAKE = 10;
 
 const CLIENT_INVITATION_STATUSES = ["PENDING", "ACCEPTED", "REVOKED", "EXPIRED"] as const;
+
+/**
+ * P2025 missing-Organization handling (independent review) — confirmed,
+ * source-mapped CI root cause: the early `organization.findUnique`
+ * check (below, in getOrganizationDetail) already returns null for an
+ * Organization that never existed or has already vanished, which the
+ * calling page already renders as a real 404 — but a SECOND, separate
+ * race window exists later in this same function, where
+ * getCompanyProfile's own internal `findUniqueOrThrow` on this exact
+ * row can still throw uncaught if the Organization is removed in the
+ * gap between that early check and this later call. A local, narrowly
+ * scoped wrapper — not a change to getCompanyProfile() itself, which is
+ * shared by several other callers each already responsible for their
+ * own handling. Only Prisma's specific "record not found" shape (code
+ * P2025) is recognized here; any other failure (a connection error, a
+ * timeout, an unrelated query failure inside the same function) is
+ * rethrown untouched.
+ */
+async function getCompanyProfileOrMissing(
+  organizationId: string,
+): Promise<{ ok: true; profile: CompanyProfileData } | { ok: false }> {
+  try {
+    return { ok: true, profile: await getCompanyProfile(organizationId) };
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
+      return { ok: false };
+    }
+    throw err;
+  }
+}
 
 export type OrganizationDetailHeader = {
   id: string;
@@ -175,7 +206,7 @@ export async function getOrganizationDetail(organizationId: string, now: Date): 
   if (!organization) return null;
 
   const [
-    businessIdentity,
+    businessIdentityResult,
     entitlements,
     onboardingProgress,
     rawSubscription,
@@ -190,7 +221,7 @@ export async function getOrganizationDetail(organizationId: string, now: Date): 
     portalUsersCount,
     invitationGroups,
   ] = await Promise.all([
-    getCompanyProfile(organizationId),
+    getCompanyProfileOrMissing(organizationId),
     getOrganizationEntitlements(organizationId, { now }),
     // getOrganizationOnboardingProgress() already resolves organizationId
     // as a plain parameter (never resolved from a tenant session) — the
@@ -268,6 +299,12 @@ export async function getOrganizationDetail(organizationId: string, now: Date): 
       _count: true,
     }),
   ]);
+
+  // Mirrors the early `if (!organization) return null;` above exactly —
+  // same documented contract (the calling page already renders a real
+  // 404 for a null result), now also covering this later race window.
+  if (!businessIdentityResult.ok) return null;
+  const businessIdentity = businessIdentityResult.profile;
 
   const invitationCounts = new Map(invitationGroups.map((group) => [group.status, group._count]));
   const invitationsByStatus = Object.fromEntries(
