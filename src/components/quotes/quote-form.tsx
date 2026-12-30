@@ -164,6 +164,7 @@ export function QuoteForm({
   submitLabel = "Save quote",
   pendingLabel = "Saving…",
   successToast,
+  onDirtyChange,
 }: {
   action: (input: QuoteWritableInput) => Promise<CreateQuoteResult | UpdateQuoteResult>;
   leads: QuoteTargetOption[];
@@ -196,6 +197,16 @@ export function QuoteForm({
    * the supported pattern useRouter().push() already is here).
    */
   successToast: string;
+  /**
+   * F1.2D.2 follow-up — fires on every field change, mirroring
+   * InvoiceForm's own identical `onDirtyChange` exactly (same
+   * dismissErrors()/dismissCurrentErrors() call site every editable
+   * field already routes through on change — no new per-field wiring).
+   * QuoteDraftPanel uses this to disable Issue quote the instant the
+   * on-screen form diverges from what's persisted, so a user can never
+   * issue a stale version while unsaved edits are still showing.
+   */
+  onDirtyChange?: () => void;
 }) {
   const router = useRouter();
   const { showToast } = useToast();
@@ -233,6 +244,7 @@ export function QuoteForm({
   function dismissErrors() {
     setFieldErrors({});
     setItemErrors({});
+    onDirtyChange?.();
   }
 
   function handleTargetTypeChange(next: "lead" | "client") {

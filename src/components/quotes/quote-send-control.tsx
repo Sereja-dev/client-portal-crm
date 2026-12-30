@@ -19,10 +19,13 @@ const RATE_LIMIT_MESSAGE = "Too many requests. Please try again later.";
  * phase's scope; F1.2D.2 renamed this control's own user-facing wording
  * from "Mark as sent"/"Send" to "Issue"/"Issued" for exactly this
  * reason, without changing the persisted SENT enum value or
- * sendQuoteAction's own behavior at all). `disabled` lets the caller
- * (the edit page, via the same `dirty` state InvoiceDraftPanel's own
- * Issue/Send controls already key off) block sending while the form has
- * unsaved local edits still showing.
+ * sendQuoteAction's own behavior at all). `disabled` is supplied by
+ * QuoteDraftPanel's own `dirty` state (F1.2D.2 follow-up — mirroring
+ * InvoiceIssueControls/InvoiceSendControls' identical "Save changes
+ * before issuing" warning exactly) — while disabled, the warning
+ * replaces the recipient-specific helper text below rather than sitting
+ * alongside it, since that text can otherwise describe a target
+ * (Client/Lead) the user has since changed but not yet saved.
  */
 export function QuoteSendControl({
   quoteId,
@@ -71,14 +74,17 @@ export function QuoteSendControl({
 
   return (
     <div className="border-border-default mt-6 border-t pt-6">
+      {disabled && <p className="text-warning mb-2 text-sm">Save changes before issuing.</p>}
       <Button type="button" disabled={disabled || pending} loading={pending} onClick={run}>
         Issue quote
       </Button>
-      <p className="text-text-muted mt-2 text-xs">
-        {recipientType === "CLIENT"
-          ? "Issuing this quote makes it available to clients who already have portal access. No email is sent."
-          : "Issuing this quote does not send an email. Download the PDF to share it with your lead."}
-      </p>
+      {!disabled && (
+        <p className="text-text-muted mt-2 text-xs">
+          {recipientType === "CLIENT"
+            ? "Issuing this quote makes it available to clients who already have portal access. No email is sent."
+            : "Issuing this quote does not send an email. Download the PDF to share it with your lead."}
+        </p>
+      )}
     </div>
   );
 }

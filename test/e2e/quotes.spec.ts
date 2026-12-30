@@ -357,38 +357,227 @@ test.describe("Edit / read-only branching and lifecycle", () => {
     }
   });
 
-  test("F1.2D.2 — a SENT quote whose Lead recipient has no email still shows the Recipient name, with no email sub-line and no crash", async ({ page }) => {
-    // sendQuoteAction never requires a recipient email (existing,
-    // unchanged behavior) — recipientName still resolves from the
-    // Lead's own required `name` field even when email is null.
-    const lead = await dbQuery<{ id: string; name: string }>("lead", "create", {
-      data: { name: `E2E Quote No-Email Lead ${fixtures.runId}`, organizationId: fixtures.orgA.id },
-    });
-    const quote = await dbQuery<{ id: string }>("quote", "create", {
-      data: {
-        number: `E2E-Q-LEAD-NOEMAIL-${fixtures.runId}-${Date.now()}`,
-        status: "SENT",
-        sentAt: new Date().toISOString(),
-        validUntil: "2099-01-01T00:00:00.000Z",
-        recipientName: lead.name,
-        recipientEmail: null,
-        subtotal: "10.00",
-        discountAmount: "0.00",
-        taxAmount: "0.00",
-        total: "10.00",
-        organizationId: fixtures.orgA.id,
-        createdByUserId: fixtures.owner.id,
-        leadId: lead.id,
-      },
-    });
+  test("F1.2D.2 follow-up — editing a DRAFT quote's amount without saving disables Issue quote and hides the recipient helper text behind a save-first warning; saving then issuing persists the edited amount, never the stale one", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
     try {
       await page.goto(`/quotes/${quote.id}/edit`);
-      await expect(page.getByText("Recipient", { exact: true })).toBeVisible();
-      await expect(page.getByText(lead.name).first()).toBeVisible();
-      await expect(page.getByText("Sent to", { exact: true })).not.toBeVisible();
+      const issueButton = page.getByRole("button", { name: "Issue quote" });
+      await expect(issueButton).toBeEnabled();
+      await expect(page.getByText("Save changes before issuing.")).not.toBeVisible();
+
+      const row1 = page.getByRole("group", { name: "Line item 1" });
+      await row1.getByLabel("Unit price").fill("20.00");
+
+      // Dirty: Issue quote must now be disabled, the save-first warning
+      // shown, and the (now possibly stale) recipient helper text hidden
+      // rather than sitting alongside a contradictory warning.
+      await expect(issueButton).toBeDisabled();
+      await expect(page.getByText("Save changes before issuing.")).toBeVisible();
+      await expect(
+        page.getByText("Issuing this quote makes it available to clients who already have portal access. No email is sent."),
+      ).not.toBeVisible();
+
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(page).toHaveURL(/\/quotes(\?|$)/);
+
+      // Fresh mount of the same edit page — the form's own baseline is
+      // now the just-saved $20.00 value, so it starts clean again and
+      // Issue quote is available without any further action.
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await expect(page.getByRole("button", { name: "Issue quote" })).toBeEnabled();
+      await expect(page.getByText("Save changes before issuing.")).not.toBeVisible();
+      await page.getByRole("button", { name: "Issue quote" }).click();
+      await expect(page.getByText("Quote issued")).toBeVisible();
+
+      // The issued (read-only) view must reflect the saved $20.00 total,
+      // never the original $10.00 the quote was seeded with — proving
+      // the persisted edit was issued, not a stale snapshot.
+      await expect(page.getByText("$20.00").first()).toBeVisible();
+      await expect(page.getByText("$10.00")).toHaveCount(0);
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("F1.2D.2 follow-up — a failed save (duplicate quote number) leaves Issue quote disabled, never enabling issuance of the unsaved edit", async ({
+    page,
+  }) => {
+    const other = await seedQuote({});
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const issueButton = page.getByRole("button", { name: "Issue quote" });
+      await expect(issueButton).toBeEnabled();
+
+      // Collide this quote's own number with `other`'s — a real,
+      // server-validated failure (duplicate_quote_number), not a
+      // contrived client-side one.
+      await page.getByLabel("Quote number").fill(other.number);
+      await expect(issueButton).toBeDisabled();
+
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(page.getByText("A quote with this number already exists.")).toBeVisible();
+      // Still on the edit page (no navigation on a failed save) — Issue
+      // quote must remain disabled; the failed save never cleared dirty.
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit`));
+      await expect(issueButton).toBeDisabled();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: { in: [quote.id, other.id] } } });
+    }
+  });
+
+  test("F1.2D.2 follow-up — switching a DRAFT quote's target between Lead and Client without saving disables Issue quote and hides both recipient-specific helper strings", async ({
+    page,
+  }) => {
+    const lead = await dbQuery<{ id: string; name: string }>("lead", "create", {
+      data: { name: `E2E Quote Target-Switch Lead ${fixtures.runId}`, organizationId: fixtures.orgA.id },
+    });
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await expect(
+        page.getByText("Issuing this quote makes it available to clients who already have portal access. No email is sent."),
+      ).toBeVisible();
+
+      await page.getByRole("radio", { name: "Lead" }).check();
+      await page.getByLabel("Select lead").selectOption({ label: lead.name });
+
+      const issueButton = page.getByRole("button", { name: "Issue quote" });
+      await expect(issueButton).toBeDisabled();
+      await expect(page.getByText("Save changes before issuing.")).toBeVisible();
+      // Neither the stale Client wording nor a premature Lead wording is
+      // shown — the recipientType prop is still the server-rendered
+      // Client snapshot until an actual save re-resolves it.
+      await expect(
+        page.getByText("Issuing this quote makes it available to clients who already have portal access. No email is sent."),
+      ).not.toBeVisible();
+      await expect(page.getByText("Issuing this quote does not send an email. Download the PDF to share it with your lead.")).not.toBeVisible();
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
       await dbQuery("lead", "deleteMany", { where: { id: lead.id } });
+    }
+  });
+
+  test("F1.2D.2 follow-up — the Recipient field renders exactly the resolved name/email pair, scoped to the actual dt/dd structure, across Client/Lead and with/without email", async ({
+    page,
+  }) => {
+    // Scoped to the real dt/dd pair QuoteReadOnlyView renders (also
+    // reused unchanged by QuoteSentPanel) — never a whole-page text
+    // search, so this can't accidentally pass because the same name or
+    // email happens to appear elsewhere on the page (e.g. the page
+    // title, a nav link, or another field).
+    function recipientDd() {
+      return page.locator("dt", { hasText: "Recipient" }).locator("xpath=following-sibling::dd[1]");
+    }
+
+    async function seedSentQuote(overrides: Record<string, unknown>) {
+      return dbQuery<{ id: string }>("quote", "create", {
+        data: {
+          number: `E2E-Q-RECIP-${fixtures.runId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          status: "SENT",
+          sentAt: new Date().toISOString(),
+          validUntil: "2099-01-01T00:00:00.000Z",
+          subtotal: "10.00",
+          discountAmount: "0.00",
+          taxAmount: "0.00",
+          total: "10.00",
+          organizationId: fixtures.orgA.id,
+          createdByUserId: fixtures.owner.id,
+          ...overrides,
+        },
+      });
+    }
+
+    // sendQuoteAction never requires a recipient email (existing,
+    // unchanged behavior; see its own doc comment) — every recipientName
+    // below is set from the real target's own required `name` field,
+    // exactly as sendQuoteAction itself resolves it, independent of
+    // whether an email is also present.
+    const clientWithEmail = await dbQuery<{ id: string; name: string; email: string }>("client", "create", {
+      data: {
+        name: `E2E Recip Client WithEmail ${fixtures.runId}`,
+        email: "client-with-email@example.test",
+        organizationId: fixtures.orgA.id,
+        userId: fixtures.owner.id,
+      },
+    });
+    const clientNoEmail = await dbQuery<{ id: string; name: string }>("client", "create", {
+      data: { name: `E2E Recip Client NoEmail ${fixtures.runId}`, organizationId: fixtures.orgA.id, userId: fixtures.owner.id },
+    });
+    const leadWithEmail = await dbQuery<{ id: string; name: string; email: string }>("lead", "create", {
+      data: { name: `E2E Recip Lead WithEmail ${fixtures.runId}`, email: "lead-with-email@example.test", organizationId: fixtures.orgA.id },
+    });
+    const leadNoEmail = await dbQuery<{ id: string; name: string }>("lead", "create", {
+      data: { name: `E2E Recip Lead NoEmail ${fixtures.runId}`, organizationId: fixtures.orgA.id },
+    });
+
+    const quotes = {
+      clientWithEmail: await seedSentQuote({
+        clientId: clientWithEmail.id,
+        recipientName: clientWithEmail.name,
+        recipientEmail: clientWithEmail.email,
+      }),
+      clientNoEmail: await seedSentQuote({
+        clientId: clientNoEmail.id,
+        recipientName: clientNoEmail.name,
+        recipientEmail: null,
+      }),
+      leadWithEmail: await seedSentQuote({
+        leadId: leadWithEmail.id,
+        recipientName: leadWithEmail.name,
+        recipientEmail: leadWithEmail.email,
+      }),
+      leadNoEmail: await seedSentQuote({
+        leadId: leadNoEmail.id,
+        recipientName: leadNoEmail.name,
+        recipientEmail: null,
+      }),
+    };
+
+    try {
+      await page.goto(`/quotes/${quotes.clientWithEmail.id}/edit`);
+      await expect(recipientDd()).toContainText(clientWithEmail.name);
+      await expect(recipientDd()).toContainText(clientWithEmail.email);
+      await expect(recipientDd()).not.toContainText("null");
+      await expect(recipientDd()).not.toContainText("undefined");
+
+      await page.goto(`/quotes/${quotes.clientNoEmail.id}/edit`);
+      await expect(recipientDd()).toContainText(clientNoEmail.name);
+      await expect(recipientDd()).not.toContainText("null");
+      await expect(recipientDd()).not.toContainText("undefined");
+      // No email sub-line at all when recipientEmail is null — not an
+      // empty line, not a literal "null"/"undefined" string.
+      const ddText = (await recipientDd().textContent()) ?? "";
+      expect(ddText.trim()).toBe(clientNoEmail.name);
+
+      await page.goto(`/quotes/${quotes.leadWithEmail.id}/edit`);
+      await expect(recipientDd()).toContainText(leadWithEmail.name);
+      await expect(recipientDd()).toContainText(leadWithEmail.email);
+
+      await page.goto(`/quotes/${quotes.leadNoEmail.id}/edit`);
+      await expect(recipientDd()).toContainText(leadNoEmail.name);
+      const leadDdText = (await recipientDd().textContent()) ?? "";
+      expect(leadDdText.trim()).toBe(leadNoEmail.name);
+
+      // A full reload (not just client-side nav) re-renders the same
+      // recipient snapshot correctly — no hydration mismatch, no change
+      // in content between the SSR and post-reload DOM.
+      await page.goto(`/quotes/${quotes.clientWithEmail.id}/edit`);
+      await page.reload();
+      await expect(recipientDd()).toContainText(clientWithEmail.name);
+      await expect(recipientDd()).toContainText(clientWithEmail.email);
+
+      // "Sent to" never appears on any of the four — the old, replaced
+      // label, not merely absent from one case by coincidence.
+      await expect(page.getByText("Sent to", { exact: true })).not.toBeVisible();
+      // No delivery claim anywhere on this page for any recipient shape.
+      await expect(page.getByText(/email (was|has been) sent/i)).toHaveCount(0);
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: { in: Object.values(quotes).map((q) => q.id) } } });
+      await dbQuery("client", "deleteMany", { where: { id: { in: [clientWithEmail.id, clientNoEmail.id] } } });
+      await dbQuery("lead", "deleteMany", { where: { id: { in: [leadWithEmail.id, leadNoEmail.id] } } });
     }
   });
 
@@ -587,6 +776,77 @@ test.describe("Edit / read-only branching and lifecycle", () => {
         });
         expect(stored.status).toBe("SENT");
         expect(stored.archivedAt).toBeNull();
+      } finally {
+        await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+      }
+    });
+  }
+
+  for (const viewport of [
+    { label: "desktop", size: undefined },
+    { label: "mobile 390px", size: { width: 390, height: 844 } },
+  ]) {
+    test(`F1.2D.2 follow-up — ${viewport.label}: a DRAFT quote's edit page (QuoteDraftPanel) hydrates cleanly on client-side navigation and full reload, and the Issue quote disable/re-enable interaction never triggers a hydration mismatch`, async ({
+      page,
+    }) => {
+      if (viewport.size) await page.setViewportSize(viewport.size);
+      const quote = await seedQuote({});
+      const consoleErrors: string[] = [];
+      const pageErrors: string[] = [];
+      // Registered before any navigation — an error raised during the
+      // very first load must not be missed.
+      page.on("console", (msg) => {
+        if (msg.type() === "error") consoleErrors.push(msg.text());
+      });
+      page.on("pageerror", (err) => pageErrors.push(String(err)));
+
+      function assertNoHydrationIssues() {
+        const hydrationIssues = consoleErrors.filter((text) => HYDRATION_ISSUE_PATTERN.test(text));
+        expect(hydrationIssues).toEqual([]);
+        expect(pageErrors).toEqual([]);
+      }
+
+      try {
+        // Client-side navigation: land on the list via a real document
+        // load, then reach the edit page through an actual Link click.
+        await page.goto(`/quotes?q=${encodeURIComponent(quote.number)}`);
+        // A DRAFT row's own link reads "Edit", not "View" (quotes/page.tsx:
+        // `quote.status === "DRAFT" ? "Edit" : "View"`). Both the desktop
+        // <table> row and the mobile RecordCard <li> render simultaneously
+        // in the DOM (CSS xl:hidden/hidden xl:block, not a conditional
+        // render — record-list.tsx's own header comment) — only the one
+        // actually visible at this viewport can be clicked.
+        const editLink = viewport.size
+          ? page.locator("li", { hasText: quote.number }).getByRole("link", { name: "Edit" })
+          : page.getByRole("row", { name: new RegExp(quote.number) }).getByRole("link", { name: "Edit" });
+        await editLink.click();
+        await page.waitForURL(`**/quotes/${quote.id}/edit`);
+
+        const issueButton = page.getByRole("button", { name: "Issue quote" });
+        await expect(issueButton).toBeEnabled();
+        assertNoHydrationIssues();
+
+        // The dirty-state interaction itself — proves QuoteDraftPanel's
+        // client-side `dirty` useState update (and the conditional
+        // warning/helper-text swap it drives) is a real React state
+        // update, not a server round-trip, and causes no mismatch.
+        const row1 = page.getByRole("group", { name: "Line item 1" });
+        await row1.getByLabel("Unit price").fill("15.00");
+        await expect(issueButton).toBeDisabled();
+        await expect(page.getByText("Save changes before issuing.")).toBeVisible();
+        assertNoHydrationIssues();
+
+        // A full reload: fresh SSR + hydration from scratch. The page is
+        // reloaded before any save, so the server-rendered baseline is
+        // the original $10.00 value again — Issue quote starts enabled.
+        await page.reload();
+        await expect(issueButton).toBeEnabled();
+        await expect(page.getByText("Save changes before issuing.")).not.toBeVisible();
+        assertNoHydrationIssues();
+
+        await row1.getByLabel("Unit price").fill("15.00");
+        await expect(issueButton).toBeDisabled();
+        assertNoHydrationIssues();
       } finally {
         await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
       }
