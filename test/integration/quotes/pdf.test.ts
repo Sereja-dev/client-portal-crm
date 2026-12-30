@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@/generated/prisma/client";
 import { GET } from "@/app/api/quotes/[id]/pdf/route";
 import { createQuoteAction } from "@/app/(dashboard)/quotes/actions";
 import { checkRateLimit, RATE_LIMIT_MESSAGE } from "@/lib/rate-limit";
@@ -262,5 +263,85 @@ describe("GET /api/quotes/[id]/pdf — current-state, on-demand Quote PDF", () =
     const after = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
 
     expect({ ...after, updatedAt: after.updatedAt.toISOString() }).toEqual({ ...before, updatedAt: before.updatedAt.toISOString() });
+  });
+
+  // --- P2025 missing-Organization handling (independent review) --------------
+
+  /** A genuine Prisma "record not found" error, shaped exactly like the
+   *  one organization.findUniqueOrThrow raises — never a plain Error,
+   *  so the code under test is exercised against the real discriminator
+   *  (instanceof + code "P2025") it actually checks. */
+  function p2025(): Prisma.PrismaClientKnownRequestError {
+    return new Prisma.PrismaClientKnownRequestError("An operation failed because it depends on one or more records that were required but not found.", {
+      code: "P2025",
+      clientVersion: "test",
+    });
+  }
+
+  it("the route's own direct Organization lookup finding nothing (the Organization vanished) returns the existing controlled 404 — never an uncaught exception, never a 500, never a PDF", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseQuoteInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    // The real row is untouched — only this one call, standing in for
+    // the exact race confirmed by source-mapped CI evidence (the
+    // Organization no longer existing by the time this specific lookup
+    // runs), is made to see it as gone.
+    const orgSpy = vi.spyOn(prisma.organization, "findUnique").mockResolvedValueOnce(null);
+    try {
+      const response = await pdfRequest(created.quoteId);
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("Not found");
+      expect(response.headers.get("content-type")).not.toBe("application/pdf");
+    } finally {
+      orgSpy.mockRestore();
+    }
+
+    // A real, unaffected retry still succeeds — this never left the
+    // route (or the real row) in any broken state.
+    const retry = await pdfRequest(created.quoteId);
+    expect(retry.status).toBe(200);
+  });
+
+  it("getCompanyProfile's own internal Organization lookup raising a genuine P2025 (the Organization vanished at that exact point) is caught and reported the same way — not an unrelated error this code should ever swallow", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseQuoteInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const orgThrowSpy = vi.spyOn(prisma.organization, "findUniqueOrThrow").mockRejectedValueOnce(p2025());
+    try {
+      const response = await pdfRequest(created.quoteId);
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("Not found");
+      expect(response.headers.get("content-type")).not.toBe("application/pdf");
+    } finally {
+      orgThrowSpy.mockRestore();
+    }
+
+    const retry = await pdfRequest(created.quoteId);
+    expect(retry.status).toBe(200);
+  });
+
+  it("a genuinely unrelated database error from inside getCompanyProfile (not a missing-record condition) is never converted into a misleading 404 — it still propagates", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseQuoteInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const profileSpy = vi.spyOn(prisma.organizationProfile, "findUnique").mockRejectedValueOnce(new Error("ECONNRESET: simulated unrelated connection failure"));
+    try {
+      let caught: unknown;
+      try {
+        await pdfRequest(created.quoteId);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("ECONNRESET");
+    } finally {
+      profileSpy.mockRestore();
+    }
   });
 });

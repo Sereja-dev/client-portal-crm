@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUserOrganization } from "@/lib/current-user";
 import { checkRateLimit, QUOTE_PDF_DOWNLOAD_LIMIT } from "@/lib/rate-limit";
@@ -10,9 +11,37 @@ import { logIfOrganizationTimezoneUnusable } from "@/lib/quotes/organization-tim
 import { buildQuotePdfViewModel, type QuotePdfIssuerPresentation, type QuotePdfRecipientPresentation } from "@/lib/quotes/pdf/view-model";
 import { renderQuotePdfBuffer } from "@/lib/quotes/pdf/document";
 import { buildQuotePdfDownloadFilename } from "@/lib/quotes/pdf/filename";
+import type { CompanyProfileData } from "@/lib/organization-setup/company-profile";
 
 const NOT_FOUND_MESSAGE = "Not found";
 const RENDER_FAILURE_MESSAGE = "Unable to generate this PDF.";
+
+/**
+ * P2025 missing-Organization handling (independent review) — a local,
+ * route-scoped wrapper, not a change to getCompanyProfile() itself: that
+ * function is shared by several other callers (Invoice PDF routes, the
+ * Feedback widget, Team actions, the Platform Admin organization detail
+ * page, the Contracts service), each already responsible for its own
+ * "what if this organization is gone" handling, and changing its return
+ * type would ripple into every one of them for no reason specific to
+ * this route. This wrapper only ever recognizes Prisma's own specific
+ * "record not found" shape (code P2025) from this exact call — a
+ * connection failure, a timeout, or any other unrelated error from
+ * inside getCompanyProfile() is rethrown untouched and still propagates
+ * as the uncontrolled failure it already would have.
+ */
+async function getCompanyProfileOrMissing(
+  organizationId: string,
+): Promise<{ ok: true; profile: CompanyProfileData } | { ok: false }> {
+  try {
+    return { ok: true, profile: await getCompanyProfile(organizationId) };
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
+      return { ok: false };
+    }
+    throw err;
+  }
+}
 
 /**
  * Quote PDF — current-state, ON-DEMAND download (schema-free slice; see
@@ -81,10 +110,30 @@ export async function GET(
   // (profile.legalName ?? organization.name) but built directly into the
   // plain QuotePdfIssuerPresentation shape, with no snapshot/provenance
   // wrapper — nothing here is ever persisted. No payment instructions.
-  const [profile, organization] = await Promise.all([
-    getCompanyProfile(organizationId),
-    prisma.organization.findUniqueOrThrow({ where: { id: organizationId }, select: { name: true } }),
+  //
+  // P2025 missing-Organization handling (independent review) — the
+  // Organization resolved into `organizationId` above can, in principle,
+  // no longer exist by the time either query below runs (two separate
+  // round trips, same as the Quote lookup above was already its own).
+  // `findUnique` (never `findUniqueOrThrow`) makes the direct lookup
+  // itself nullable; `getCompanyProfile` is a shared helper with its OWN
+  // internal `findUniqueOrThrow` on this same row, used by several other
+  // callers that are each responsible for their own handling — rather
+  // than changing its shared signature, `getCompanyProfileOrMissing`
+  // below catches ONLY the specific "record not found" shape from THIS
+  // call site and reports it the same way as the direct lookup; any
+  // other failure (a connection error, a timeout, an unrelated query
+  // failure inside the same function) is never caught here and
+  // propagates exactly as it already would have.
+  const [profileResult, organization] = await Promise.all([
+    getCompanyProfileOrMissing(organizationId),
+    prisma.organization.findUnique({ where: { id: organizationId }, select: { name: true } }),
   ]);
+
+  if (!organization || !profileResult.ok) {
+    return new NextResponse(NOT_FOUND_MESSAGE, { status: 404 });
+  }
+  const profile = profileResult.profile;
 
   let logoImage: QuotePdfIssuerPresentation["logoImage"] = null;
   try {
