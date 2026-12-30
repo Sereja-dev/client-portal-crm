@@ -505,7 +505,35 @@ export function QuoteForm({
     };
 
     startTransition(async () => {
-      const result = await action(input);
+      let result: CreateQuoteResult | UpdateQuoteResult;
+      try {
+        result = await action(input);
+      } catch {
+        // F1.2D.2C — the Server Action itself rejected or threw (network
+        // loss, an aborted request, an unexpected exception) instead of
+        // ever resolving with a controlled {ok, reason} result —
+        // confirmed by reproduction to otherwise propagate uncaught out
+        // of this transition and trip the nearest route error boundary,
+        // discarding every unsaved field in the process. The ACTUAL
+        // server-side outcome is genuinely unknown from here: this
+        // mutation may have committed, or may never have reached the
+        // server at all. Never assumed to be a failure, and never
+        // retried automatically — both locks are released so the user
+        // can decide for themselves, and the EXISTING, already-proven
+        // revision guard (the `conflict` branch below) is what keeps a
+        // real retry safe either way: if this attempt actually
+        // committed, a retry's now-stale token is correctly rejected as
+        // a conflict with its own already-safe recovery path; if it
+        // never reached the server, a retry is an entirely ordinary
+        // Save. Every field value stays exactly as the user left it.
+        submitLockRef.current = false;
+        onReleaseLock?.();
+        showToast(
+          "We couldn't confirm whether your changes were saved. Check the latest version before trying again.",
+          "error",
+        );
+        return;
+      }
       if (result.ok) {
         // Forms Improvement Slice C1a — an explicit, narrow safety net:
         // real client-side App Router transitions never fire

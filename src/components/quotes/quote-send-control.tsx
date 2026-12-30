@@ -92,7 +92,30 @@ export function QuoteSendControl({
     if (onAcquireLock && !onAcquireLock("issue")) return;
     issueLockRef.current = true;
     startTransition(async () => {
-      const result = await sendQuoteAction(quoteId, expectedUpdatedAt);
+      let result: Awaited<ReturnType<typeof sendQuoteAction>>;
+      try {
+        result = await sendQuoteAction(quoteId, expectedUpdatedAt);
+      } catch {
+        // F1.2D.2C — mirrors QuoteForm's own identical catch, for the
+        // identical reason: sendQuoteAction rejected or threw instead of
+        // resolving with a controlled result (confirmed by reproduction
+        // to otherwise trip the nearest route error boundary). The real
+        // outcome is unknown — never assumed to be a failure, never
+        // retried automatically. router.refresh() is safe to call here
+        // specifically because this control holds no local editable
+        // field state of its own to corrupt (unlike QuoteForm's
+        // `conflict` branch, which deliberately never refreshes) — a
+        // genuine retry afterward is still protected by
+        // sendQuoteAction's own existing revision guard either way.
+        issueLockRef.current = false;
+        onReleaseLock?.();
+        showToast(
+          "We couldn't confirm whether this quote was issued. Check the latest version before trying again.",
+          "error",
+        );
+        router.refresh();
+        return;
+      }
       if (result.ok) {
         showToast("Quote issued");
         // F1.2D.2B — deliberately never releases issueLockRef/
