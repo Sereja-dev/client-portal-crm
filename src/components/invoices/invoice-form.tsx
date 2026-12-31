@@ -20,6 +20,7 @@ import { InvoiceLineItemRow } from "./invoice-line-item-row";
 import { InvoicePreview } from "./invoice-preview";
 import { deepEqual } from "@/lib/forms/deep-equal";
 import { useReportDirtyState } from "@/components/forms/use-report-dirty-state";
+import { useReportPendingState } from "@/components/forms/use-report-pending-state";
 import type { InvoiceFormState } from "@/types";
 
 const initialState: InvoiceFormState = { error: null };
@@ -185,6 +186,12 @@ export function InvoiceForm({
   onDirtyChange?: () => void;
 }) {
   const [state, formAction, pending] = useActionState(action, initialState);
+
+  // F1.2D.2D.1 independent review §2/§3 — reports this form's own Save
+  // in flight to the dashboard navigation guard; see
+  // useReportPendingState's own doc comment, and this form's own
+  // `<form onSubmit>` below for `markPendingNow`'s synchronous call site.
+  const { markPendingNow } = useReportPendingState(pending);
 
   // Stale-error dismissal (docs/invoicing-architecture.md corrected design):
   // errors are visible only when the CURRENT action-state object has not
@@ -442,7 +449,18 @@ export function InvoiceForm({
     // the safe pattern; QuoteForm and RecurringInvoiceForm reuse that
     // same row component but never this wrapper, and are unaffected.
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 lg:items-start">
-      <form action={formAction} className="space-y-4">
+      <form
+        action={formAction}
+        // F1.2D.2D.1 independent review §3 — fires synchronously as part
+        // of the native `submit` event, strictly before React's own
+        // action dispatch for `formAction` begins (the same ordering
+        // guarantee CompanyProfileForm's own, pre-existing
+        // `handleSubmitCapture` already relies on) — never preventing
+        // anything, purely an additional, earlier signal than waiting
+        // for `pending` itself to become true on a subsequent render.
+        onSubmit={() => markPendingNow()}
+        className="space-y-4"
+      >
         <input type="hidden" name="mode" value={mode} />
         {mode === "itemized" && (
           <input type="hidden" name="lineItems" value={encodeInvoiceLineItemsFormValue(lineItems)} readOnly />

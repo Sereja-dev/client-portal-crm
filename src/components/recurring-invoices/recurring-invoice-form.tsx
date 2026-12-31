@@ -19,6 +19,7 @@ import { encodeInvoiceLineItemsFormValue, type InvoiceLineItemFormValue } from "
 import { InvoiceLineItemRow } from "@/components/invoices/invoice-line-item-row";
 import { deepEqual } from "@/lib/forms/deep-equal";
 import { useReportDirtyState } from "@/components/forms/use-report-dirty-state";
+import { useReportPendingState } from "@/components/forms/use-report-pending-state";
 import type { RecurringInvoiceFormState } from "@/types";
 
 const initialState: RecurringInvoiceFormState = { error: null };
@@ -176,6 +177,12 @@ export function RecurringInvoiceForm({
   pendingLabel?: string;
 }) {
   const [state, formAction, pending] = useActionState(action, initialState);
+
+  // F1.2D.2D.1 independent review §2/§3 — see InvoiceForm's own
+  // identical comment; create/update here redirect via the Server
+  // Action's own `redirect()` the exact same way, so this form shares
+  // the identical confirmed navigation race.
+  const { markPendingNow } = useReportPendingState(pending);
 
   const [dismissedState, setDismissedState] = useState<RecurringInvoiceFormState | null>(null);
   const errorsVisible = state !== dismissedState;
@@ -404,7 +411,13 @@ export function RecurringInvoiceForm({
     frequency !== "WEEKLY" ? "Month-end schedules automatically use the last valid day in shorter months." : undefined;
 
   return (
-    <form action={formAction} className="space-y-8">
+    <form
+      action={formAction}
+      // F1.2D.2D.1 independent review §3 — see InvoiceForm's own
+      // identical comment on this exact pattern.
+      onSubmit={() => markPendingNow()}
+      className="space-y-8"
+    >
       <input type="hidden" name="lineItems" value={encodeInvoiceLineItemsFormValue(lineItems)} readOnly />
 
       <fieldset className="space-y-4">

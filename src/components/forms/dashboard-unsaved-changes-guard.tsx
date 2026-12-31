@@ -4,14 +4,16 @@ import {
   createContext,
   useCallback,
   useContext,
+  useMemo,
   useRef,
-  useState,
   type ReactNode,
 } from "react";
 import {
   ConfirmDialog,
   type ConfirmDialogHandle,
 } from "@/components/ui/confirm-dialog";
+import { useToast } from "@/components/toast/toast-provider";
+import { createScopeIdRegistry } from "@/lib/forms/scope-id-registry";
 
 export type DashboardUnsavedChangesGuard = {
   /**
@@ -26,16 +28,52 @@ export type DashboardUnsavedChangesGuard = {
    */
   setScopeDirty: (scopeId: string, dirty: boolean) => void;
   /**
+   * F1.2D.2D.1 independent review §2/§3 — registers (or clears) one
+   * genuinely in-flight mutating operation (a Save, or a Quote's own
+   * separate Issue) under its own stable, caller-supplied id — a
+   * SEPARATE registry from `setScopeDirty`'s own, because pending and
+   * dirty are independent facts: a just-saved, now-clean Quote can still
+   * have an Issue request outstanding, and a Save in flight does not, by
+   * itself, mean the form is currently dirty. Every registered-pending
+   * id takes absolute priority over the dirty-confirmation flow in
+   * `confirmIfDirty` below — see that function's own doc comment for
+   * why a misleading "Leave without saving?" prompt must never be shown
+   * for a mutation that has already been submitted.
+   */
+  setScopePending: (scopeId: string, pending: boolean) => void;
+  /**
    * The one thing every guarded navigation surface (Sidebar, mobile nav,
-   * the organization switcher) calls through. When nothing is currently
-   * registered dirty, `run` executes immediately — no dialog, no delay.
-   * When something is dirty, `run` is deferred until the user explicitly
-   * confirms "Leave" in the shared dialog; choosing "Stay" simply closes
-   * the dialog and `run` never executes. Calling this again before a
-   * previous call is resolved replaces which `run` will fire on
-   * confirmation (the most recent request wins) without closing or
-   * reopening the dialog if it is already open — so several navigation
-   * attempts in quick succession can never stack more than one dialog.
+   * the organization switcher, Global Search, Notifications, the
+   * page-local Cancel/Back link) calls through.
+   *
+   * Checked in this fixed order, every call:
+   *
+   *   1. Pending — if ANY scope has a genuinely in-flight Save/Issue
+   *      operation registered, this navigation is BLOCKED outright: `run`
+   *      is never called, never queued, and never fires later once the
+   *      operation settles — the user is given clear, accessible feedback
+   *      (a toast) and must simply try again once it's done. This is
+   *      deliberately not a confirmation dialog: a "Leave without saving?"
+   *      prompt would be actively misleading for an operation that has
+   *      already been submitted, and queuing the navigation to fire
+   *      automatically once the operation settles is exactly the
+   *      "unexpectedly executes later" hazard this task's own brief
+   *      forbids. Never cancels the underlying server mutation and never
+   *      causes a duplicate submission — this function never touches the
+   *      mutation at all, only the navigation attempt.
+   *   2. Dirty — when nothing is dirty either, `run` executes immediately
+   *      — no dialog, no delay. When something is dirty, `run` is
+   *      deferred until the user explicitly confirms "Leave" in the
+   *      shared dialog; choosing "Stay" simply closes the dialog and
+   *      `run` never executes. Calling this again before a previous call
+   *      is resolved replaces which `run` will fire on confirmation (the
+   *      most recent request wins) without closing or reopening the
+   *      dialog if it is already open (queried directly from the native
+   *      `<dialog>` element itself — see ConfirmDialogHandle's own
+   *      `isOpen` doc comment for why this, and not a parallel piece of
+   *      React state, is what keeps this decision race-free) — so
+   *      several navigation attempts in quick succession can never stack
+   *      more than one dialog.
    *
    * Deliberately never clears any scope's own dirty registration itself,
    * on "Leave" or otherwise: that registration only ever changes because
@@ -101,39 +139,75 @@ export function DashboardUnsavedChangesProvider({
 }: {
   children: ReactNode;
 }) {
-  const dirtyScopeIdsRef = useRef<Set<string>>(new Set());
+  const dirtyRegistryRef = useRef(createScopeIdRegistry());
+  const pendingRegistryRef = useRef(createScopeIdRegistry());
   const pendingRunRef = useRef<(() => void) | null>(null);
   const dialogRef = useRef<ConfirmDialogHandle>(null);
-  // Only ever read to decide whether a dialog is already open (so a
-  // second guarded click updates `pendingRunRef` without opening a
-  // second dialog) — never used to gate whether confirmIfDirty defers
-  // at all, which always reads the ref's own live Set size instead.
-  const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const { showToast } = useToast();
 
   const setScopeDirty = useCallback((scopeId: string, dirty: boolean) => {
-    if (dirty) dirtyScopeIdsRef.current.add(scopeId);
-    else dirtyScopeIdsRef.current.delete(scopeId);
+    dirtyRegistryRef.current.set(scopeId, dirty);
+  }, []);
+
+  const setScopePending = useCallback((scopeId: string, pending: boolean) => {
+    pendingRegistryRef.current.set(scopeId, pending);
   }, []);
 
   const confirmIfDirty = useCallback(
     (run: () => void) => {
-      if (dirtyScopeIdsRef.current.size === 0) {
+      // F1.2D.2D.1 independent review §2/§3 — checked first, and
+      // unconditionally: a genuinely in-flight operation blocks this
+      // navigation outright, regardless of whether anything is also
+      // dirty. `run` is neither called nor stored anywhere — there is
+      // nothing left to execute later once the operation settles, and
+      // no dialog of any kind opens for it (a "Leave without saving?"
+      // prompt would misrepresent a mutation that has already been
+      // submitted as something the user could still simply discard).
+      if (pendingRegistryRef.current.hasAny) {
+        showToast(
+          "Please wait for the current save to finish before leaving this page.",
+          "error",
+        );
+        return;
+      }
+      if (!dirtyRegistryRef.current.hasAny) {
         run();
         return;
       }
       pendingRunRef.current = run;
-      if (!isDialogOpen) {
-        setIsDialogOpen(true);
+      // Reads the native <dialog>'s own `open` state directly (see
+      // ConfirmDialogHandle's own `isOpen` doc comment) rather than a
+      // parallel piece of React state — this is what makes "is the
+      // dialog already open" race-free against a second guarded click
+      // landing before any render could otherwise have committed.
+      if (!dialogRef.current?.isOpen()) {
         dialogRef.current?.open();
       }
     },
-    [isDialogOpen],
+    [showToast],
+  );
+
+  // Independent review (post-§3 correction) — confirmed by direct
+  // reproduction to matter, not merely theoretical: `showToast` (called
+  // from the pending-blocked branch above) updates `ToastProvider`'s own
+  // state, which re-renders its entire subtree — including this
+  // provider — regardless of whether anything THIS component owns
+  // actually changed. Without this `useMemo`, that cascade produces a
+  // brand-new `guard` object on every such render, and every consumer's
+  // own registration effect depends on `guard` by reference — so an
+  // unrelated toast elsewhere in the tree was observed to cause a
+  // registered scope's effect to tear down and re-run even though its
+  // own `pending`/`isDirty` value never actually changed. Memoized on
+  // the three already-individually-stable (`useCallback`) functions, so
+  // this object's own identity now only ever changes when one of them
+  // genuinely would.
+  const guard = useMemo(
+    () => ({ setScopeDirty, setScopePending, confirmIfDirty }),
+    [setScopeDirty, setScopePending, confirmIfDirty],
   );
 
   return (
-    <DashboardUnsavedChangesContext.Provider
-      value={{ setScopeDirty, confirmIfDirty }}
-    >
+    <DashboardUnsavedChangesContext.Provider value={guard}>
       {children}
       <ConfirmDialog
         ref={dialogRef}
@@ -143,7 +217,13 @@ export function DashboardUnsavedChangesProvider({
         cancelLabel="Stay"
         destructive
         onConfirm={() => {
-          pendingRunRef.current?.();
+          // F1.2D.2D.1 independent review §7 — consumed at most once:
+          // cleared from this ref BEFORE it runs, not after, so nothing
+          // (including this same callback, were it ever somehow invoked
+          // twice) can ever read and re-invoke an already-fired run.
+          const run = pendingRunRef.current;
+          pendingRunRef.current = null;
+          run?.();
         }}
         onClose={() => {
           // Fires for every way this dialog can close — Leave, Stay,
@@ -152,7 +232,6 @@ export function DashboardUnsavedChangesProvider({
           // clearing here is unconditional and idempotent, and is what
           // correctly discards a stale pending run for every path that
           // was never an explicit Leave.
-          setIsDialogOpen(false);
           pendingRunRef.current = null;
         }}
       />

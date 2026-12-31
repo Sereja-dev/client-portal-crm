@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import type { Ref } from "react";
+import { GuardedNavLink } from "@/components/forms/guarded-nav-link";
 import { SearchHighlight } from "./search-highlight";
 import type { SearchResult } from "@/lib/search/types";
 
@@ -22,6 +22,21 @@ const TYPE_LABEL: Record<SearchResult["type"], string> = {
  * already-proven-correct hash-fragment scroll behavior for a Comment's
  * `#comment-{id}` deep link, rather than a second, hand-rolled navigation
  * path.
+ *
+ * F1.2D.2D.1 independent review §4 — now `GuardedNavLink`, not a plain
+ * `Link`: a result can point into a guarded Invoice edit route, so
+ * selecting one while a DIFFERENT guarded form elsewhere in the
+ * dashboard shell is dirty must not silently discard it. Both the mouse
+ * path (a real click on this anchor) and the keyboard path (Enter,
+ * handled by `use-global-search.ts`/`search-dialog.tsx` simulating a
+ * click on this exact same anchor via `ref`) go through the identical,
+ * single `onNavigate` interception point below — no separate keyboard
+ * wiring needed. `onSelect` (recording this as a Recent result, purely
+ * local storage, never a server mutation) is left on the ordinary
+ * `onClick`, firing on every click exactly as before — see
+ * search-dialog.tsx's own header comment for the one accepted,
+ * documented imprecision this leaves (a dismissed/"Stay" selection can
+ * still record a Recent entry for a page never actually visited).
  *
  * `tabIndex={-1}` deliberately keeps this anchor out of the Tab order —
  * per docs/search-architecture.md §8/§9, this list uses `aria-
@@ -68,7 +83,7 @@ export function SearchResultItem({
 }) {
   return (
     <li id={id} role="option" aria-selected={isActive}>
-      <Link
+      <GuardedNavLink
         ref={ref}
         href={result.url}
         tabIndex={-1}
@@ -91,7 +106,7 @@ export function SearchResultItem({
             <SearchHighlight text={result.preview} query={query} />
           </p>
         )}
-      </Link>
+      </GuardedNavLink>
     </li>
   );
 }

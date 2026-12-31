@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, type ConfirmDialogHandle } from "@/components/ui/confirm-dialog";
 import { useToast } from "@/components/toast/toast-provider";
+import { useReportPendingState } from "@/components/forms/use-report-pending-state";
 import { issueInvoiceAction } from "@/app/(dashboard)/invoices/[id]/edit/issue-actions";
 
 /**
@@ -32,7 +33,16 @@ export function InvoiceIssueControls({
   const [pending, startTransition] = useTransition();
   const dialogRef = useRef<ConfirmDialogHandle>(null);
 
+  // F1.2D.2D.1 independent review §2/§3 — a clean, already-saved Invoice
+  // can have an Issue request outstanding, exactly the same gap
+  // confirmed for Quote's own Issue control; this never had any
+  // protection from the dashboard navigation guard at all before this.
+  const { markPendingNow, markSettledNow } = useReportPendingState(pending);
+
   function runIssue() {
+    // Synchronous, immediately before startTransition — see
+    // useReportPendingState's own doc comment for why this exact spot.
+    markPendingNow();
     startTransition(async () => {
       let result: Awaited<ReturnType<typeof issueInvoiceAction>>;
       try {
@@ -44,9 +54,23 @@ export function InvoiceIssueControls({
         // surfaced, no automatic retry. useTransition's own pending state
         // still resolves to false once this async callback returns, so
         // the button is never left stuck in a permanently pending state.
+        markSettledNow();
         showToast("Could not issue this invoice — try again.", "error");
         return;
       }
+
+      // F1.2D.2D.1 independent review (post-§3 correction) — released
+      // synchronously here, unconditionally, including on success:
+      // unlike QuoteForm's own deliberate "never release on success"
+      // convention (which protects against a second SAVE click on the
+      // same, about-to-navigate-away form), this registry exists only
+      // to protect against navigating away from a mutation that is
+      // still genuinely in flight — and by this exact line, the
+      // mutation has already fully committed or definitively failed
+      // either way. See useReportPendingState's own doc comment for why
+      // `pending` itself cannot be trusted to have already reflected
+      // this by the time this line runs.
+      markSettledNow();
 
       if (result.ok) {
         showToast("Invoice issued");

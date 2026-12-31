@@ -12,6 +12,7 @@ import { ConfirmDialog, type ConfirmDialogHandle } from "@/components/ui/confirm
 import { callActionWithStaleRecovery } from "@/lib/action-error";
 import { deepEqual } from "@/lib/forms/deep-equal";
 import { useReportDirtyState } from "@/components/forms/use-report-dirty-state";
+import { useReportPendingState } from "@/components/forms/use-report-pending-state";
 import type { CompanyProfileFormState } from "@/types";
 import type { CompanyProfileData } from "@/lib/organization-setup/company-profile";
 
@@ -239,6 +240,16 @@ function CompanyProfileFormFields({
     initialState,
   );
 
+  // F1.2D.2D.1 independent review §2/§3 — this save never redirects
+  // (it stays on this same settings page either way), so it never
+  // shares the exact destination race Quote/Invoice/Recurring Invoice
+  // do. It still needs this: without it, a navigation requested while
+  // this save is genuinely in flight would show the ordinary "Leave
+  // without saving?" dirty-confirm dialog — actively misleading for a
+  // change already submitted to the server — instead of being blocked
+  // with accurate feedback. See useReportPendingState's own doc comment.
+  const { markPendingNow } = useReportPendingState(pending);
+
   // Forms Improvement Slice C1b — the initial clean baseline is built
   // directly from the persisted `profile` prop, the exact same source
   // every field's own `defaultValue={fieldDefault(...)}` already falls
@@ -329,6 +340,10 @@ function CompanyProfileFormFields({
   // `preventDefault` is never called — the native action flow is
   // completely untouched.
   function handleSubmitCapture() {
+    // F1.2D.2D.1 independent review §3 — same synchronous native
+    // `submit` event this function already runs on; see InvoiceForm's
+    // own identical `onSubmit` comment.
+    markPendingNow();
     if (!formRef.current) return;
     pendingSubmittedSnapshotRef.current = buildCompanyProfileDirtySnapshot(readFormDataRaw(new FormData(formRef.current)));
   }

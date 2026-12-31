@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, type ConfirmDialogHandle } from "@/components/ui/confirm-dialog";
 import { useToast } from "@/components/toast/toast-provider";
+import { useReportPendingState } from "@/components/forms/use-report-pending-state";
 import { sendInvoiceEmailAction } from "@/app/(dashboard)/invoices/[id]/edit/send-email-actions";
 import type { InvoiceEmailAttemptSummary } from "@/lib/invoices/email/attempt-history";
 
@@ -37,15 +38,30 @@ export function InvoiceSendControls({
   const latest = attempts[0];
   const acknowledgeUnknownId = latest?.status === "UNKNOWN" ? latest.id : undefined;
 
+  // F1.2D.2D.1 independent review §2/§3 — same reasoning as
+  // InvoiceIssueControls' own identical addition.
+  const { markPendingNow, markSettledNow } = useReportPendingState(pending);
+
   function runSend() {
+    // Synchronous, immediately before startTransition — see
+    // useReportPendingState's own doc comment for why this exact spot.
+    markPendingNow();
     startTransition(async () => {
       let result: Awaited<ReturnType<typeof sendInvoiceEmailAction>>;
       try {
         result = await sendInvoiceEmailAction(invoiceId, idempotencyKey, expectedUpdatedAt, acknowledgeUnknownId);
       } catch {
+        markSettledNow();
         showToast("Could not send this invoice — try again.", "error");
         return;
       }
+
+      // F1.2D.2D.1 independent review (post-§3 correction) — see
+      // InvoiceIssueControls' own identical comment: released
+      // unconditionally here, including on success, since the mutation
+      // has already fully committed or definitively failed by this
+      // exact line either way.
+      markSettledNow();
 
       if (result.ok) {
         setIdempotencyKey(crypto.randomUUID());

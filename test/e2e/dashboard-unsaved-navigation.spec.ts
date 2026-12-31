@@ -53,6 +53,7 @@ async function seedQuote(overrides: Record<string, unknown>) {
 /** Same deterministic held-POST technique quotes.spec.ts's own holdNextEditPost already establishes. */
 function holdNextEditPost(page: Page, path: string) {
   let seen = false;
+  let postCount = 0;
   let released = false;
   let resolveIntercepted: (() => void) | undefined;
   const intercepted = new Promise<void>((resolve) => {
@@ -68,6 +69,7 @@ function holdNextEditPost(page: Page, path: string) {
   });
   const ready = page.route(`**${path}`, async (route) => {
     if (route.request().method() === "POST") {
+      postCount += 1;
       if (!seen) {
         seen = true;
         resolveIntercepted?.();
@@ -88,6 +90,8 @@ function holdNextEditPost(page: Page, path: string) {
     ready,
     intercepted,
     release,
+    /** F1.2D.2D.1 independent review §9B — the number of POSTs this route has observed so far, for "exactly once, never duplicated" proof. */
+    postCount: () => postCount,
     async cleanup() {
       release();
       if (seen) await settled;
@@ -253,6 +257,27 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
     }
   });
 
+  test("G2. independent review §2/§6 — a modified click (Ctrl/Cmd) on the page-local Cancel/Back link opens a new tab on a CLEAN form, never hijacked into a programmatic push (a regression caught and fixed during this review's own composition fix)", async ({
+    page,
+    context,
+  }) => {
+    const quote = await seedQuote({});
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const [popup] = await Promise.all([
+        context.waitForEvent("page"),
+        page.getByRole("link", { name: "Back" }).click({ modifiers: ["ControlOrMeta"] }),
+      ]);
+      await popup.close();
+      // The original tab never navigated at all — a hijacked version
+      // would have called router.push("/quotes") instead.
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).not.toBeVisible();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
   test("H. a successful Save produces no unnecessary prompt on the immediately following Sidebar navigation", async ({ page }) => {
     const quote = await seedQuote({});
     try {
@@ -323,7 +348,7 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
     }
   });
 
-  test("K. a Save request held mid-flight: Sidebar navigation is correctly deferred, and confirming Leave neither cancels nor duplicates the already-committed mutation (see also the final report's own note on the confirmed, separate race this exposed with Save's own success redirect)", async ({
+  test("K. a Save request held mid-flight: Sidebar navigation is BLOCKED outright — never the ordinary 'Leave without saving?' prompt, which would misrepresent an already-submitted mutation — with accessible feedback, and the mutation commits exactly once, with the correct content, to a deterministic destination", async ({
     page,
   }) => {
     const quote = await seedQuote({});
@@ -335,40 +360,131 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
       await page.getByRole("button", { name: "Save changes" }).click();
       await hold.intercepted;
 
-      // The form is still genuinely dirty (the save has not resolved)
-      // — the guard must still defer this navigation, exactly as it
-      // would for any other unsaved edit.
+      // F1.2D.2D.1 independent review §2/§3 — the CORRECTED behavior:
+      // a genuinely in-flight Save blocks this navigation outright.
+      // Never the "Leave without saving?" dialog (this would be
+      // actively misleading for a mutation already submitted to the
+      // server), never silently discarded, never queued to fire later.
       await page.getByRole("link", { name: "Home" }).click();
-      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toBeVisible();
-      await page.getByRole("button", { name: "Leave" }).click();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+      await expect(page.getByText(/wait for the current save to finish/i)).toBeVisible();
 
-      // Confirmed finding (reported, not fixed in this task — it
-      // touches Quote lifecycle/success-redirect behavior, outside
-      // this task's strict boundaries): releasing the held request
-      // only now lets the Save's own, separate, pre-existing
-      // success-redirect (`router.push("/quotes")`, unchanged by this
-      // task) resolve AFTER this navigation's own `router.push
-      // ("/dashboard")` was already dispatched. Whichever of the two
-      // independent router.push calls resolves last wins — this is a
-      // pre-existing characteristic of how the client router applies
-      // concurrent navigations, not something this change introduces
-      // or can safely resolve on its own. Either final destination is
-      // therefore accepted here; what must hold regardless is the one
-      // thing actually in this task's scope: the mutation itself
-      // commits exactly once, with the real content, never silently
-      // cancelled or duplicated by having navigated away.
+      // A second attempt while still pending is blocked the exact same
+      // way — never stacks a dialog, never silently queues a second,
+      // later-firing navigation.
+      await page.getByRole("link", { name: "Home" }).click();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+
       hold.release();
       await hold.cleanup();
-      await expect(page).toHaveURL(/\/dashboard|\/quotes(\?|$)/, { timeout: 10000 });
 
+      // Deterministic now, independent review §9A — this guard never
+      // itself navigates during the pending window, so there is no
+      // longer a second, competing router.push left to race against
+      // the Save's own, unmodified success redirect.
+      await expect(page).toHaveURL(/\/quotes(\?|$)/);
+
+      // Independent review §9B — exactly once, never duplicated.
+      expect(hold.postCount()).toBe(1);
       const persisted = await dbQuery<{ notes: string | null }>("quote", "findUniqueOrThrow", {
         where: { id: quote.id },
         select: { notes: true },
       });
       expect(persisted.notes).toBe("PENDING SAVE CONTENT");
+      const activity = await dbQuery<{ action: string }[]>("activity", "findMany", {
+        where: { entityType: "QUOTE", entityId: quote.id },
+      });
+      // A raw fixture `dbQuery("quote","create", ...)` never goes
+      // through a Server Action, so it leaves no Activity row of its
+      // own — this one Save is the only mutation this Quote has ever
+      // gone through.
+      expect(activity).toHaveLength(1);
+      expect(activity[0].action).toBe("UPDATED");
     } finally {
       await hold.cleanup();
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("K2. an Issue request held mid-flight on an otherwise CLEAN Quote is also blocked outright — pending must never be inferred from dirty state — and issuance commits exactly once with the correct persisted status and recipient snapshot", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
+    const hold = holdNextEditPost(page, `/quotes/${quote.id}/edit`);
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await hold.ready;
+      // The form is genuinely CLEAN here — no field has been touched —
+      // confirming this protection cannot come from the ordinary
+      // dirty-confirm path at all.
+      await page.getByRole("button", { name: "Issue quote" }).click();
+      await hold.intercepted;
+
+      await page.getByRole("link", { name: "Home" }).click();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+      await expect(page.getByText(/wait for the current save to finish/i)).toBeVisible();
+
+      hold.release();
+      await hold.cleanup();
+
+      await expect(page.getByText("Quote issued")).toBeVisible();
+      expect(hold.postCount()).toBe(1);
+
+      const persisted = await dbQuery<{ status: string; recipientName: string | null }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { status: true, recipientName: true },
+      });
+      expect(persisted.status).toBe("SENT");
+      expect(persisted.recipientName).toBe(fixtures.clientA.name);
+
+      const activity = await dbQuery<{ action: string }[]>("activity", "findMany", {
+        where: { entityType: "QUOTE", entityId: quote.id },
+      });
+      expect(activity).toHaveLength(1);
+      expect(activity[0].action).toBe("STATUS_CHANGED");
+    } finally {
+      await hold.cleanup();
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("K3. independent review §9D — a failed pending Save (duplicate quote number) releases the navigation block, and the ordinary dirty-confirm protection resumes correctly", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({});
+    const other = await seedQuote({});
+    const hold = holdNextEditPost(page, `/quotes/${quote.id}/edit`);
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await hold.ready;
+      await page.locator("#number").fill(other.number);
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await hold.intercepted;
+
+      // Blocked outright while genuinely pending — same as test K.
+      await page.getByRole("link", { name: "Home" }).click();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toHaveCount(0);
+      await expect(page.getByText(/wait for the current save to finish/i)).toBeVisible();
+
+      hold.release();
+      await hold.cleanup();
+
+      // The Save failed (duplicate number) — still on the edit page,
+      // still dirty, and the pending block must now be fully released:
+      // an ordinary navigation attempt shows the real, ordinary
+      // dirty-confirm dialog again, not a permanently-stuck block.
+      await expect(page.getByText(/already (in use|exists)/i)).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+
+      await page.getByRole("link", { name: "Home" }).click();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toBeVisible();
+      await page.getByRole("button", { name: "Stay" }).click();
+    } finally {
+      await hold.cleanup();
+      await dbQuery("quote", "deleteMany", { where: { id: { in: [quote.id, other.id] } } });
     }
   });
 
@@ -427,26 +543,68 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
     }
   });
 
-  test("O. mobile (390px): a dirty Quote's bottom-nav bar is hidden entirely (the existing V1 mitigation, unchanged), but the guard still protects a reachable surface — the organization switcher", async ({
+  test("O. independent review §8 — mobile (390px): the organization switcher is genuinely reachable (Header never hides it at any viewport), and the guard both blocks a confirmed switch with Stay and genuinely switches — discarding only the unsaved form — on a confirmed Leave", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
+    // Same established multi-org fixture technique as test V — the
+    // switcher only renders real buttons for a user who actually
+    // belongs to more than one organization.
+    const extraMembership = await dbQuery<{ id: string }>("membership", "create", {
+      data: { userId: fixtures.owner.id, organizationId: fixtures.orgB.id, role: "MEMBER" },
+    });
     const quote = await seedQuote({ notes: "ORIGINAL" });
     try {
       await page.goto(`/quotes/${quote.id}/edit`);
+      // The pre-existing Mobile Improvement V1 mitigation — unchanged by
+      // this task — still hides the bottom nav/drawer entirely on this
+      // focused-form route; the desktop Sidebar is hidden at this width
+      // too. Confirmed first, so the rest of this test is unambiguously
+      // exercising the one surface genuinely reachable here.
       await expect(page.getByTestId("mobile-bottom-nav")).toHaveCount(0);
+      await expect(page.locator('nav[aria-label="Primary"]')).toBeHidden();
 
       await page.getByLabel("Notes").fill("DIRTY ON MOBILE");
       await expectNoHorizontalPageOverflow(page);
 
-      // The desktop Sidebar is also genuinely hidden at this width —
-      // this is the one remaining, intentionally guarded surface still
-      // reachable here if more than one organization exists; absent
-      // that, this test only needs to prove the hidden-bottom-nav
-      // mitigation itself still holds and nothing overflows.
-      await expect(page.locator('nav[aria-label="Primary"]')).toBeHidden();
+      const switcherDetails = page.locator("header details").filter({
+        hasNot: page.locator('summary[aria-label="Notifications"]'),
+      });
+      await expect(switcherDetails.locator("summary")).toBeVisible();
+      await switcherDetails.locator("summary").click();
+      await switcherDetails.locator("button").filter({ hasText: fixtures.orgB.slug }).click();
+
+      // Exactly one confirmation.
+      const dialog = page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE });
+      await expect(dialog).toHaveCount(1);
+
+      // Stay — same organization, same route, dirty input and
+      // protection all preserved.
+      await page.getByRole("button", { name: "Stay" }).click();
+      await expect(dialog).not.toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+      await expect(page.getByLabel("Notes")).toHaveValue("DIRTY ON MOBILE");
+
+      // Confirmed Leave — switches exactly once, discarding only the
+      // unsaved form content; the Quote's own persisted Notes are
+      // never touched by an organization switch. The switcher's own
+      // <details> is only ever explicitly closed inside handleSelect
+      // itself (confirmed directly from source) — Stay above never
+      // closed it, so it is still genuinely open here; clicking its
+      // <summary> again would toggle it CLOSED instead.
+      await switcherDetails.locator("button").filter({ hasText: fixtures.orgB.slug }).click();
+      await page.getByRole("button", { name: "Leave" }).click();
+      await expect(page).toHaveURL(/\/dashboard/);
+
+      const persisted = await dbQuery<{ notes: string | null }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { notes: true },
+      });
+      expect(persisted.notes).toBe("ORIGINAL");
+      await expectNoHorizontalPageOverflow(page);
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+      await dbQuery("membership", "deleteMany", { where: { id: extraMembership.id } });
     }
   });
 
@@ -632,6 +790,231 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
       await dbQuery("membership", "deleteMany", { where: { id: extraMembership.id } });
+    }
+  });
+
+  test("V2. independent review §9F — a confirmed Leave on the organization switcher genuinely switches exactly once, and the destination reflects the newly-active organization's own isolated records, never orgA's", async ({
+    page,
+  }) => {
+    const extraMembership = await dbQuery<{ id: string }>("membership", "create", {
+      data: { userId: fixtures.owner.id, organizationId: fixtures.orgB.id, role: "MEMBER" },
+    });
+    const quote = await seedQuote({ notes: "ORIGINAL" });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await page.getByLabel("Notes").fill("DIRTY BEFORE CONFIRMED SWITCH");
+      const switcherDetails = page.locator("header details").filter({
+        hasNot: page.locator('summary[aria-label="Notifications"]'),
+      });
+      await switcherDetails.locator("summary").click();
+      await switcherDetails.locator("button").filter({ hasText: fixtures.orgB.slug }).click();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toBeVisible();
+
+      await page.getByRole("button", { name: "Leave" }).click();
+      await expect(page).toHaveURL(/\/dashboard/);
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).not.toBeVisible();
+
+      // Organization selection, directly verified: the Clients list
+      // under this now-active session shows orgB's own client and
+      // never orgA's — a plain Stay/Leave outcome alone wouldn't prove
+      // the switch itself actually took effect against the real
+      // session, only that navigation occurred. (Two identical matches
+      // are expected and fine here — a responsive duplicate rendering
+      // of the same row — `.first()` just disambiguates which one the
+      // visibility assertion targets.)
+      await page.goto("/clients");
+      await expect(page.getByText(fixtures.clientB.name).first()).toBeVisible();
+      await expect(page.getByText(fixtures.clientA.name, { exact: true })).toHaveCount(0);
+
+      // Record isolation: the switch discarded only this unsaved form
+      // — it is not, and must never be, a vehicle for any record
+      // mutation of its own.
+      const persisted = await dbQuery<{ notes: string | null }>("quote", "findUniqueOrThrow", {
+        where: { id: quote.id },
+        select: { notes: true },
+      });
+      expect(persisted.notes).toBe("ORIGINAL");
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+      await dbQuery("membership", "deleteMany", { where: { id: extraMembership.id } });
+    }
+  });
+
+  test("W. independent review §4 — Global Search: selecting a result from a dirty Quote requires confirmation before navigating into it; Stay preserves the form, confirmed Leave navigates to the selected destination exactly once", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({ notes: "ORIGINAL" });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await page.getByLabel("Notes").fill("DIRTY DURING SEARCH");
+
+      // Opening search, and searching, alone must never trigger the
+      // warning — only an actual result selection does.
+      await page.getByRole("button", { name: "Search (Cmd+K)" }).click();
+      const searchInput = page.getByRole("combobox", { name: "Search" });
+      await expect(searchInput).toBeFocused();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).not.toBeVisible();
+
+      await searchInput.fill(fixtures.invoice.invoiceNumber);
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).not.toBeVisible();
+
+      const option = page.getByRole("option", { name: new RegExp(fixtures.invoice.invoiceNumber) });
+      await expect(option).toBeVisible();
+      await option.click();
+
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+
+      await page.getByRole("button", { name: "Stay" }).click();
+      await expect(page.getByLabel("Notes")).toHaveValue("DIRTY DURING SEARCH");
+
+      // A fresh selection, confirmed this time, navigates exactly once
+      // to the selected Invoice — never a stale destination from the
+      // dismissed attempt above.
+      await page.getByRole("button", { name: "Search (Cmd+K)" }).click();
+      await page.getByRole("combobox", { name: "Search" }).fill(fixtures.invoice.invoiceNumber);
+      await page.getByRole("option", { name: new RegExp(fixtures.invoice.invoiceNumber) }).click();
+      await page.getByRole("button", { name: "Leave" }).click();
+      await expect(page).toHaveURL(new RegExp(`/invoices/${fixtures.invoice.id}/edit$`));
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("X. independent review §5 — Notifications: selecting a link from a dirty Quote requires confirmation, Stay never marks it read, and a confirmed Leave marks it read atomically with the one navigation it performs", async ({
+    page,
+  }) => {
+    const notification = await dbQuery<{ id: string }>("notification", "create", {
+      data: {
+        organizationId: fixtures.orgA.id,
+        recipientId: fixtures.owner.id,
+        type: "INVOICE_STATUS_CHANGED",
+        entityId: fixtures.invoice.id,
+        metadata: { actorName: "Jane Doe", invoiceNumber: fixtures.invoice.invoiceNumber, from: "DRAFT", to: "SENT" },
+      },
+    });
+    const quote = await seedQuote({ notes: "ORIGINAL" });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await page.getByLabel("Notes").fill("DIRTY DURING NOTIFICATIONS");
+
+      const bell = page.locator('summary[aria-label^="Notifications"]');
+      await bell.click();
+      // Opening the dropdown alone never triggers the warning.
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).not.toBeVisible();
+
+      const notificationLink = page.getByText(/changed invoice/i);
+      await expect(notificationLink).toBeVisible();
+      await notificationLink.click();
+
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+
+      await page.getByRole("button", { name: "Stay" }).click();
+      await expect(page.getByLabel("Notes")).toHaveValue("DIRTY DURING NOTIFICATIONS");
+
+      // Stay must never mark this notification read — onBeforeNavigate
+      // (which performs the mark-as-read) only ever runs when the
+      // navigation genuinely proceeds.
+      let unread = await dbQuery<{ readAt: Date | null }>("notification", "findUniqueOrThrow", {
+        where: { id: notification.id },
+        select: { readAt: true },
+      });
+      expect(unread.readAt).toBeNull();
+
+      await bell.click();
+      await page.getByText(/changed invoice/i).click();
+      await page.getByRole("button", { name: "Leave" }).click();
+      await expect(page).toHaveURL(new RegExp(`/invoices/${fixtures.invoice.id}/edit$`));
+
+      unread = await dbQuery<{ readAt: Date | null }>("notification", "findUniqueOrThrow", {
+        where: { id: notification.id },
+        select: { readAt: true },
+      });
+      expect(unread.readAt).not.toBeNull();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+      await dbQuery("notification", "deleteMany", { where: { id: notification.id } });
+    }
+  });
+
+  test("Y. independent review §9G — a confirmed Leave whose own action fails (network loss) never navigates away, and this page's own unsaved-changes protection is never silently dropped by having confirmed it", async ({
+    page,
+  }) => {
+    const extraMembership = await dbQuery<{ id: string }>("membership", "create", {
+      data: { userId: fixtures.owner.id, organizationId: fixtures.orgB.id, role: "MEMBER" },
+    });
+    const quote = await seedQuote({ notes: "ORIGINAL" });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await page.getByLabel("Notes").fill("STILL DIRTY AFTER FAILED SWITCH");
+
+      // Same established technique as quotes.spec.ts's own aborted-
+      // request tests: route.abort() fails the underlying fetch()
+      // itself (a real lost connection), so the org switch's own
+      // Server Action call rejects rather than ever redirecting.
+      let aborted = false;
+      await page.route(`**/quotes/${quote.id}/edit`, async (route) => {
+        if (route.request().method() === "POST" && !aborted) {
+          aborted = true;
+          await route.abort("failed");
+          return;
+        }
+        await route.continue();
+      });
+
+      const switcherDetails = page.locator("header details").filter({
+        hasNot: page.locator('summary[aria-label="Notifications"]'),
+      });
+      await switcherDetails.locator("summary").click();
+      await switcherDetails.locator("button").filter({ hasText: fixtures.orgB.slug }).click();
+      await page.getByRole("button", { name: "Leave" }).click();
+
+      // The confirmed action genuinely failed — never navigated away,
+      // and the SAME mounted Quote form is still here, with its own
+      // unsaved content intact.
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+      await expect(page.getByLabel("Notes")).toHaveValue("STILL DIRTY AFTER FAILED SWITCH");
+
+      // Critically, this page's own dirty registration was never
+      // cleared by that confirmed-but-failed attempt — an entirely
+      // separate, ordinary navigation attempt right afterward must
+      // still show the real dialog, not silently proceed as though
+      // "Leave" had already been acted on.
+      await page.unroute(`**/quotes/${quote.id}/edit`);
+      await page.getByRole("link", { name: "Home" }).click();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toBeVisible();
+      await page.getByRole("button", { name: "Stay" }).click();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+      await dbQuery("membership", "deleteMany", { where: { id: extraMembership.id } });
+    }
+  });
+
+  test("Z. independent review §9I — restoring a dirty field's original value makes the form clean again, and Sidebar navigation correctly follows that accurate, live baseline rather than a one-time dirty latch", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({ notes: "ORIGINAL" });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      const notes = page.getByLabel("Notes");
+      await notes.fill("TEMPORARILY CHANGED");
+      await page.getByRole("link", { name: "Home" }).click();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toBeVisible();
+      await page.getByRole("button", { name: "Stay" }).click();
+
+      // Restoring the exact original value makes QuoteForm's own
+      // semantic dirty comparison (deepEqual against the initial
+      // snapshot) true again — distinct from, and never confused with,
+      // QuoteDraftPanel's own intentionally sticky Issue-button dirty
+      // gate (F1.2D.2's own documented one-way latch for THAT button
+      // only), which this assertion does not touch or rely on.
+      await notes.fill("ORIGINAL");
+      await page.getByRole("link", { name: "Home" }).click();
+      await expect(page).toHaveURL(/\/dashboard/);
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).not.toBeVisible();
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
     }
   });
 });

@@ -25,6 +25,7 @@ import { QuotePreview } from "./quote-preview";
 import { deepEqual } from "@/lib/forms/deep-equal";
 import { useUnsavedChangesScope } from "@/components/forms/unsaved-changes-scope";
 import { useReportDirtyState } from "@/components/forms/use-report-dirty-state";
+import { useReportPendingState } from "@/components/forms/use-report-pending-state";
 
 const RATE_LIMIT_MESSAGE = "Too many requests. Please try again later.";
 const GENERIC_ERROR = "Something went wrong. Please try again.";
@@ -268,6 +269,14 @@ export function QuoteForm({
     onPendingChange?.(pending);
   }, [pending, onPendingChange]);
 
+  // F1.2D.2D.1 independent review §2/§3 — reports this form's own Save
+  // in flight to the dashboard navigation guard (a SEPARATE registry
+  // from `isDirty` below — see useReportPendingState's own doc comment
+  // for why a clean, already-saved Quote can still be mid-Issue, and why
+  // that must never be confused with this component's own, unrelated,
+  // dirty-field tracking).
+  const { markPendingNow, markSettledNow } = useReportPendingState(pending);
+
   /**
    * F1.2D.2A follow-up — the fix for a confirmed defect in this
    * component's own prior "conflict" handling (independent review):
@@ -504,6 +513,15 @@ export function QuoteForm({
       items,
     };
 
+    // F1.2D.2D.1 independent review §3 — marked synchronously, in the
+    // same synchronous block that is about to call `startTransition`
+    // (guaranteed, from here, to actually flip `pending` true on React's
+    // very next render) — never any earlier, validation-bail-out-prone
+    // point in this handler: see useReportPendingState's own doc
+    // comment for why an optimistic mark must always be followed by a
+    // real `pending` transition, so the reactive effect it owns can
+    // reconcile it, rather than risking a permanently-stuck block.
+    markPendingNow();
     startTransition(async () => {
       let result: CreateQuoteResult | UpdateQuoteResult;
       try {
@@ -528,6 +546,12 @@ export function QuoteForm({
         // Save. Every field value stays exactly as the user left it.
         submitLockRef.current = false;
         onReleaseLock?.();
+        // F1.2D.2D.1 independent review (post-§3 correction) — released
+        // synchronously, in the exact same place submitLockRef itself
+        // is released: see useReportPendingState's own doc comment for
+        // why `pending` itself cannot be trusted to have already
+        // reflected this by the time this line runs.
+        markSettledNow();
         showToast(
           "We couldn't confirm whether your changes were saved. Check the latest version before trying again.",
           "error",
@@ -557,6 +581,9 @@ export function QuoteForm({
       }
       submitLockRef.current = false;
       onReleaseLock?.();
+      // F1.2D.2D.1 independent review (post-§3 correction) — see the
+      // catch branch above's identical comment.
+      markSettledNow();
       switch (result.reason) {
         case "validation":
           setFieldErrors(result.fieldErrors);

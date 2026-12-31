@@ -1,7 +1,7 @@
 "use client";
 
 import { useTransition } from "react";
-import Link from "next/link";
+import { GuardedNavLink } from "@/components/forms/guarded-nav-link";
 import { markAllNotificationsReadAction, markNotificationReadAction } from "@/app/(dashboard)/actions";
 import { NotificationItem } from "./notification-item";
 import type { NotificationBellItem } from "./notification-bell";
@@ -59,13 +59,13 @@ export function NotificationDropdown({
         </ul>
       )}
       <div className="border-border-subtle border-t px-4 py-2 text-center">
-        <Link
+        <GuardedNavLink
           href="/notifications"
           onClick={onNavigate}
           className="text-text-secondary hover:text-text-primary focus-visible:ring-focus-ring rounded text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
         >
           View all notifications
-        </Link>
+        </GuardedNavLink>
       </div>
     </div>
   );

@@ -6,6 +6,18 @@ import { DialogShell, DialogTitle, DialogDescription, DialogActions } from "./di
 
 export type ConfirmDialogHandle = {
   open: () => void;
+  /**
+   * F1.2D.2D.1 independent review §7/§9H — reads the native `<dialog>`'s
+   * own `open` IDL attribute directly (mirrors SearchDialogHandle's own
+   * identical, already-established `isOpen` precedent exactly — see
+   * search-dialog.tsx). This toggles synchronously the instant
+   * `showModal()`/`close()` runs, strictly before either one's own
+   * deferred `close`/`cancel` event ever fires — querying it directly,
+   * instead of shadowing it in a separate piece of React state that can
+   * only ever be updated one render later, is what lets a caller decide
+   * "is a dialog already open" with no stale-state window at all.
+   */
+  isOpen: () => boolean;
 };
 
 /**
@@ -59,6 +71,7 @@ export function ConfirmDialog({
 
   useImperativeHandle(ref, () => ({
     open: () => dialogRef.current?.showModal(),
+    isOpen: () => dialogRef.current?.open ?? false,
   }));
 
   return (

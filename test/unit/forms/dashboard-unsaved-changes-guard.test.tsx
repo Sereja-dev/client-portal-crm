@@ -4,6 +4,7 @@ import {
   DashboardUnsavedChangesProvider,
   useDashboardUnsavedChangesGuard,
 } from "@/components/forms/dashboard-unsaved-changes-guard";
+import { ToastProvider } from "@/components/toast/toast-provider";
 
 /**
  * F1.2D.2D.1 — real-render coverage for `DashboardUnsavedChangesProvider`'s
@@ -16,6 +17,13 @@ import {
  * (no ancestor provider = `null`, the same deliberate safe default
  * `UnsavedChangesScope`'s own context already establishes) and that a
  * mounted provider exposes a real, non-null guard to its children.
+ *
+ * F1.2D.2D.1 independent review §2/§3 — the provider now calls
+ * `useToast()` (to give accessible feedback when a navigation is blocked
+ * by a pending operation), so it must be rendered under a `ToastProvider`
+ * ancestor here exactly as it always is in production
+ * (src/app/layout.tsx mounts `ToastProvider` above (dashboard)/layout.tsx,
+ * which is in turn above this provider).
  */
 function NoGuardProbe() {
   const guard = useDashboardUnsavedChangesGuard();
@@ -32,9 +40,11 @@ describe("useDashboardUnsavedChangesGuard — no ancestor provider", () => {
 describe("DashboardUnsavedChangesProvider — initial state", () => {
   it("provides a non-null guard to its children", () => {
     const html = renderToStaticMarkup(
-      <DashboardUnsavedChangesProvider>
-        <NoGuardProbe />
-      </DashboardUnsavedChangesProvider>,
+      <ToastProvider>
+        <DashboardUnsavedChangesProvider>
+          <NoGuardProbe />
+        </DashboardUnsavedChangesProvider>
+      </ToastProvider>,
     );
     expect(html).toContain('data-has-guard="true"');
   });
