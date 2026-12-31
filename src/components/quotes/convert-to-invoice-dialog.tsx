@@ -37,14 +37,22 @@ const GENERIC_ERROR = "Something went wrong. Please try again.";
 export function ConvertToInvoiceDialog({
   ref,
   quoteId,
+  expectedUpdatedAt,
   projects,
   action,
 }: {
   ref?: Ref<ConvertToInvoiceDialogHandle>;
   quoteId: string;
+  /** F1.2D.2A — this Quote's own `updatedAt` as the page last rendered it; see convertQuoteToInvoiceAction's own doc comment for the full revision-token mechanism. */
+  expectedUpdatedAt: string;
   /** Only same-org Projects belonging to this Quote's own Client (§L) — filtered by the page before this component ever sees them. */
   projects: { id: string; name: string }[];
-  action: (quoteId: string, invoiceNumber: string, projectId: string | null) => Promise<ConvertQuoteToInvoiceResult>;
+  action: (
+    quoteId: string,
+    invoiceNumber: string,
+    projectId: string | null,
+    expectedUpdatedAt: string,
+  ) => Promise<ConvertQuoteToInvoiceResult>;
 }) {
   const router = useRouter();
   const { showToast } = useToast();
@@ -73,7 +81,7 @@ export function ConvertToInvoiceDialog({
     setNumberError(undefined);
     setSubmitting(true);
 
-    const result = await action(quoteId, invoiceNumber, projectId || null);
+    const result = await action(quoteId, invoiceNumber, projectId || null, expectedUpdatedAt);
     setSubmitting(false);
 
     if (result.ok) {

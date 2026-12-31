@@ -59,7 +59,7 @@ describe("reopenQuoteAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const beforeReopen = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
-    await prisma.quote.update({
+    const declined = await prisma.quote.update({
       where: { id: created.quoteId },
       data: {
         status: "DECLINED",
@@ -70,7 +70,7 @@ describe("reopenQuoteAction", () => {
       },
     });
 
-    const result = await reopenQuoteAction(created.quoteId);
+    const result = await reopenQuoteAction(created.quoteId, declined.updatedAt.toISOString());
     expect(result.ok).toBe(true);
 
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
@@ -98,12 +98,12 @@ describe("reopenQuoteAction", () => {
     );
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    await prisma.quote.update({
+    const sent = await prisma.quote.update({
       where: { id: created.quoteId },
       data: { status: "SENT", sentAt: new Date(), recipientName: "Stale Name", recipientEmail: "stale@example.com" },
     });
 
-    const result = await reopenQuoteAction(created.quoteId);
+    const result = await reopenQuoteAction(created.quoteId, sent.updatedAt.toISOString());
     expect(result.ok).toBe(true);
 
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
@@ -120,9 +120,11 @@ describe("reopenQuoteAction", () => {
     );
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
+    const sent = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
 
-    const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () => reopenQuoteAction(created.quoteId));
+    const result = await withFixedSystemTime(new Date("2026-06-15T23:59:59.999Z"), () =>
+      reopenQuoteAction(created.quoteId, sent.updatedAt.toISOString()),
+    );
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("invalid_transition");
@@ -138,9 +140,11 @@ describe("reopenQuoteAction", () => {
     );
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
+    const sent = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
 
-    const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () => reopenQuoteAction(created.quoteId));
+    const result = await withFixedSystemTime(new Date("2026-06-16T00:00:00.000Z"), () =>
+      reopenQuoteAction(created.quoteId, sent.updatedAt.toISOString()),
+    );
     expect(result.ok).toBe(true);
 
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
@@ -167,14 +171,22 @@ describe("reopenQuoteAction", () => {
         );
         expect(created.ok).toBe(true);
         if (!created.ok) return;
-        await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
+        const sent = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
 
         const stillValidReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T16:59:59.999Z") : new Date("2026-01-16T07:59:59.999Z");
-        const notYetExpired = await withFixedSystemTime(stillValidReference, () => reopenQuoteAction(created.quoteId));
+        const notYetExpired = await withFixedSystemTime(stillValidReference, () =>
+          reopenQuoteAction(created.quoteId, sent.updatedAt.toISOString()),
+        );
         expect(notYetExpired.ok).toBe(false);
 
+        // The first attempt above was rejected on eligibility before ever
+        // reaching the guarded write, so the row's own `updatedAt` is
+        // still exactly `sent.updatedAt` — the same token remains valid
+        // for this second attempt.
         const expiredReference = timeZone === "Asia/Bangkok" ? new Date("2026-01-15T17:00:00.000Z") : new Date("2026-01-16T08:00:00.000Z");
-        const nowExpired = await withFixedSystemTime(expiredReference, () => reopenQuoteAction(created.quoteId));
+        const nowExpired = await withFixedSystemTime(expiredReference, () =>
+          reopenQuoteAction(created.quoteId, sent.updatedAt.toISOString()),
+        );
         expect(nowExpired.ok).toBe(true);
       } finally {
         await prisma.organizationProfile.deleteMany({ where: { organizationId: fixtures.orgA.id } });
@@ -187,9 +199,9 @@ describe("reopenQuoteAction", () => {
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
+    const approved = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
 
-    const result = await reopenQuoteAction(created.quoteId);
+    const result = await reopenQuoteAction(created.quoteId, approved.updatedAt.toISOString());
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("invalid_transition");
@@ -203,9 +215,9 @@ describe("reopenQuoteAction", () => {
     const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id, validUntil: "2099-01-01" }));
     expect(created.ok).toBe(true);
     if (!created.ok) return;
-    await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
+    const sent = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "SENT", sentAt: new Date() } });
 
-    const result = await reopenQuoteAction(created.quoteId);
+    const result = await reopenQuoteAction(created.quoteId, sent.updatedAt.toISOString());
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("invalid_transition");
@@ -231,12 +243,12 @@ describe("reopenQuoteAction", () => {
       },
     });
     try {
-      await prisma.quote.update({
+      const converted = await prisma.quote.update({
         where: { id: created.quoteId },
         data: { status: "DECLINED", declinedAt: new Date(), convertedInvoiceId: invoice.id },
       });
 
-      const result = await reopenQuoteAction(created.quoteId);
+      const result = await reopenQuoteAction(created.quoteId, converted.updatedAt.toISOString());
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.reason).toBe("immutable");
@@ -255,9 +267,53 @@ describe("reopenQuoteAction", () => {
     resetAuthMock();
 
     actAs(fixtures.owner, fixtures.orgA.id);
-    const result = await reopenQuoteAction(foreignCreated.quoteId);
+    const result = await reopenQuoteAction(foreignCreated.quoteId, new Date().toISOString());
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe("not_found");
+  });
+
+  it("F1.2D.2A follow-up — existing, pre-F1.2D.2A policy preserved: an ARCHIVED, DECLINED Quote still reopens normally (reopenQuoteAction has never conditioned on archivedAt, matching the Staff UI's own canReopen gate) — the revision guard still applies normally", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const declinedAndArchived = await prisma.quote.update({
+      where: { id: created.quoteId },
+      data: { status: "DECLINED", declinedAt: new Date(), archivedAt: new Date() },
+    });
+
+    const result = await reopenQuoteAction(created.quoteId, declinedAndArchived.updatedAt.toISOString());
+    expect(result.ok).toBe(true);
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.status).toBe("DRAFT");
+    expect(quote.archivedAt).not.toBeNull(); // archive state itself is untouched by reopening
+  });
+
+  it("F1.2D.2A — scenario K: duplicate Reopen attempts using the SAME stale token — only the first succeeds, the second safely reports a conflict rather than a second STATUS_CHANGED Activity row", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const created = await createQuoteAction(baseInput({ clientId: fixtures.clientA.id }));
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const staleToken = (await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "DECLINED", declinedAt: new Date() } })).updatedAt.toISOString();
+
+    const first = await reopenQuoteAction(created.quoteId, staleToken);
+    expect(first.ok).toBe(true);
+
+    const second = await reopenQuoteAction(created.quoteId, staleToken);
+    expect(second.ok).toBe(false);
+    if (second.ok) return;
+    // Caught by this function's own pre-existing eligibility check — the
+    // first Reopen already moved status to DRAFT, so the second
+    // attempt's early read no longer finds DECLINED/expired-SENT at all
+    // (never reaching the guarded updateMany to produce "immutable").
+    // Either way, the outcome is the same: no second transition applied.
+    expect(second.reason).toBe("invalid_transition");
+
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: created.quoteId } });
+    expect(quote.status).toBe("DRAFT");
+    const activities = await prisma.activity.findMany({ where: { entityType: "QUOTE", entityId: created.quoteId, action: "STATUS_CHANGED" } });
+    expect(activities).toHaveLength(1);
   });
 });

@@ -29,8 +29,9 @@ const SECONDARY_LINK_CLASSES =
 /**
  * Quotes / Estimates Phase 3 (Staff UI) §H/§I/§J/§L — the lifecycle
  * action surface for an existing, non-DRAFT-form Quote (i.e. rendered
- * alongside QuoteReadOnlyView). "Mark as sent" (§H) is deliberately NOT
- * here — that transition only ever applies to a DRAFT Quote, which never
+ * alongside QuoteReadOnlyView). "Issue quote" (§H, formerly "Mark as
+ * sent" — F1.2D.2) is deliberately NOT here — that transition only ever
+ * applies to a DRAFT Quote, which never
  * reaches this component at all (a DRAFT Quote always shows the editable
  * QuoteForm instead); see QuoteSendControl, rendered by the edit page
  * directly alongside that still-live form, matching Invoice's own
@@ -39,6 +40,7 @@ const SECONDARY_LINK_CLASSES =
  */
 export function QuoteLifecycleControls({
   quoteId,
+  expectedUpdatedAt,
   status,
   expired,
   convertedInvoiceId,
@@ -47,6 +49,8 @@ export function QuoteLifecycleControls({
   projects,
 }: {
   quoteId: string;
+  /** F1.2D.2A — this Quote's own `updatedAt` as the page last rendered it; required by reopenQuoteAction/archiveQuoteAction/unarchiveQuoteAction/convertQuoteToInvoiceAction as their revision token. See each action's own doc comment in src/app/(dashboard)/quotes/actions.ts. */
+  expectedUpdatedAt: string;
   status: QuoteStatusValue;
   /**
    * Whether this Quote is currently derived-EXPIRED, computed ONCE,
@@ -89,7 +93,7 @@ export function QuoteLifecycleControls({
 
   function runReopen() {
     startTransition(async () => {
-      const result = await reopenQuoteAction(quoteId);
+      const result = await reopenQuoteAction(quoteId, expectedUpdatedAt);
       if (result.ok) {
         showToast("Quote reopened as a draft");
         router.refresh();
@@ -106,7 +110,9 @@ export function QuoteLifecycleControls({
 
   function runArchiveToggle(archive: boolean) {
     startTransition(async () => {
-      const result = archive ? await archiveQuoteAction(quoteId) : await unarchiveQuoteAction(quoteId);
+      const result = archive
+        ? await archiveQuoteAction(quoteId, expectedUpdatedAt)
+        : await unarchiveQuoteAction(quoteId, expectedUpdatedAt);
       if (result.ok) {
         showToast(archive ? "Quote archived" : "Quote unarchived");
         router.refresh();
@@ -114,6 +120,9 @@ export function QuoteLifecycleControls({
       }
       if (result.reason === "rate_limited") {
         showToast(RATE_LIMIT_MESSAGE, "error");
+      } else if (result.reason === "conflict") {
+        showToast("This quote has changed since you opened it. Refresh and try again.", "error");
+        router.refresh();
       } else {
         showToast(GENERIC_ERROR, "error");
       }
@@ -135,6 +144,7 @@ export function QuoteLifecycleControls({
           <ConvertToInvoiceDialog
             ref={convertDialogRef}
             quoteId={quoteId}
+            expectedUpdatedAt={expectedUpdatedAt}
             projects={projects}
             action={convertQuoteToInvoiceAction}
           />

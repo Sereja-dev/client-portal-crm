@@ -162,7 +162,12 @@ export function QuoteReadOnlyView({
         </div>
         {(recipientName || recipientEmail) && (
           <div>
-            <dt className="text-text-muted">Sent to</dt>
+            {/* F1.2D.2 — "Recipient," not "Sent to": this is the resolved
+                recipient snapshot taken when the quote was issued, never
+                evidence that an email was actually delivered (the
+                application does not send Quote emails — see
+                sendQuoteAction's own doc comment). */}
+            <dt className="text-text-muted">Recipient</dt>
             <dd className="text-text-primary mt-0.5">
               {recipientName ?? "—"}
               {recipientEmail && <span className="text-text-muted block text-xs">{recipientEmail}</span>}

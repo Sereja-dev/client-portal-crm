@@ -393,7 +393,7 @@ describe("Client Contacts — domain layer CRUD/security/compatibility (Multiple
     });
     actAs(fixtures.owner, fixtures.orgA.id);
 
-    const result = await sendQuoteAction(quote.id);
+    const result = await sendQuoteAction(quote.id, quote.updatedAt.toISOString());
     expect(result.ok).toBe(true);
 
     const sent = await prisma.quote.findUniqueOrThrow({ where: { id: quote.id } });

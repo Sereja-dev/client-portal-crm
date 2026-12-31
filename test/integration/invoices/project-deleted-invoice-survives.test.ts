@@ -253,13 +253,13 @@ describe("Read/write surfaces after a real Project deletion (Quotes / Estimates 
       items: [{ description: "Design", quantity: "1", unitPrice: "300.00" }],
     });
     if (!created.ok) throw new Error("fixture Quote create failed");
-    await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
+    const approvedQuote = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
 
     const project = await prisma.project.create({
       data: { name: `P24-Quote-Project-${randomUUID().slice(0, 8)}`, clientId: fixtures.clientA.id, organizationId: fixtures.orgA.id, ownerId: fixtures.owner.id, status: "IN_PROGRESS" },
     });
     const invoiceNumber = `P24-Quote-INV-${randomUUID().slice(0, 8)}`;
-    const conversion = await convertQuoteToInvoiceAction(created.quoteId, invoiceNumber, project.id);
+    const conversion = await convertQuoteToInvoiceAction(created.quoteId, invoiceNumber, project.id, approvedQuote.updatedAt.toISOString());
     if (!conversion.ok) throw new Error("fixture conversion failed");
 
     // The Project is deleted for real — the converted Invoice must

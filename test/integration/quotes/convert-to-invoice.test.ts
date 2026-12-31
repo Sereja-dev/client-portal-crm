@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
-import { createQuoteAction, convertQuoteToInvoiceAction } from "@/app/(dashboard)/quotes/actions";
+import { createQuoteAction, convertQuoteToInvoiceAction, archiveQuoteAction, unarchiveQuoteAction } from "@/app/(dashboard)/quotes/actions";
 import { deleteInvoiceAction } from "@/app/(dashboard)/invoices/actions";
 import { seedTestData, cleanupTestData, type TestFixtures } from "../../fixtures/seed";
 import { actAs, resetAuthMock } from "../../support/auth-mock";
@@ -38,11 +38,12 @@ function baseQuoteInput(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function createApprovedQuote(overrides: Record<string, unknown> = {}) {
+/** F1.2D.2A — also returns the freshly-approved row's own `updatedAt`, the required `expectedUpdatedAt` revision token for convertQuoteToInvoiceAction. */
+async function createApprovedQuote(overrides: Record<string, unknown> = {}): Promise<{ quoteId: string; updatedAt: Date }> {
   const created = await createQuoteAction(baseQuoteInput(overrides));
   if (!created.ok) throw new Error("fixture Quote create failed");
-  await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
-  return created.quoteId;
+  const approved = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
+  return { quoteId: created.quoteId, updatedAt: approved.updatedAt };
 }
 
 describe("convertQuoteToInvoiceAction", () => {
@@ -64,11 +65,11 @@ describe("convertQuoteToInvoiceAction", () => {
 
   it("36 & 40 & 41 & 42 & 43 & 45 & 46. an APPROVED Quote converts to a project-less DRAFT Invoice, exact totals/items/currency copied, clientId from the Quote, convertedInvoiceId set, Quote remains APPROVED", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id, currency: "EUR" });
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id, currency: "EUR" });
     const quoteBefore = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId }, include: { items: { orderBy: { position: "asc" } } } });
 
     const invoiceNumber = uniqueInvoiceNumber();
-    const result = await convertQuoteToInvoiceAction(quoteId, invoiceNumber);
+    const result = await convertQuoteToInvoiceAction(quoteId, invoiceNumber, undefined, updatedAt.toISOString());
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -93,9 +94,9 @@ describe("convertQuoteToInvoiceAction", () => {
 
   it("37. an optional, valid Project (belonging to the Quote's own Client) can be supplied", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id });
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id });
 
-    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), fixtures.project.id);
+    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), fixtures.project.id, updatedAt.toISOString());
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -110,9 +111,9 @@ describe("convertQuoteToInvoiceAction", () => {
     });
     try {
       actAs(fixtures.owner, fixtures.orgA.id);
-      const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id });
+      const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id });
 
-      const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), foreignProject.id);
+      const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), foreignProject.id, updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "invalid_target" });
 
       const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
@@ -131,9 +132,9 @@ describe("convertQuoteToInvoiceAction", () => {
     });
     try {
       actAs(fixtures.owner, fixtures.orgA.id);
-      const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id });
+      const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id });
 
-      const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), otherProject.id);
+      const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), otherProject.id, updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "invalid_target" });
     } finally {
       await prisma.project.deleteMany({ where: { id: otherProject.id } });
@@ -143,9 +144,9 @@ describe("convertQuoteToInvoiceAction", () => {
 
   it("44. Quote.notes is copied onto the new Invoice", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id, notes: "Please confirm scope before starting." });
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id, notes: "Please confirm scope before starting." });
 
-    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber());
+    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, updatedAt.toISOString());
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const invoice = await prisma.invoice.findUniqueOrThrow({ where: { id: result.invoiceId } });
@@ -158,7 +159,7 @@ describe("convertQuoteToInvoiceAction", () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
-    const result = await convertQuoteToInvoiceAction(created.quoteId, uniqueInvoiceNumber());
+    const result = await convertQuoteToInvoiceAction(created.quoteId, uniqueInvoiceNumber(), undefined, new Date().toISOString());
     expect(result).toEqual({ ok: false, reason: "invalid_transition" });
   });
 
@@ -169,9 +170,9 @@ describe("convertQuoteToInvoiceAction", () => {
       const created = await createQuoteAction(baseQuoteInput({ leadId: lead.id }));
       expect(created.ok).toBe(true);
       if (!created.ok) return;
-      await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
+      const approved = await prisma.quote.update({ where: { id: created.quoteId }, data: { status: "APPROVED", approvedAt: new Date() } });
 
-      const result = await convertQuoteToInvoiceAction(created.quoteId, uniqueInvoiceNumber());
+      const result = await convertQuoteToInvoiceAction(created.quoteId, uniqueInvoiceNumber(), undefined, approved.updatedAt.toISOString());
       expect(result).toEqual({ ok: false, reason: "no_client" });
     } finally {
       await prisma.quote.deleteMany({ where: { leadId: lead.id } });
@@ -181,43 +182,131 @@ describe("convertQuoteToInvoiceAction", () => {
 
   it("49. an archived Quote is rejected", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id });
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id });
+    const archived = await prisma.quote.update({ where: { id: quoteId }, data: { archivedAt: new Date() } });
+    expect(archived.updatedAt.getTime()).not.toBe(updatedAt.getTime());
+
+    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, archived.updatedAt.toISOString());
+    expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  it("F1.2D.2A — issuance of a Convert using the PRE-archive token is also rejected (stale revision), not only the post-archive status check above", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const { quoteId, updatedAt: preArchiveToken } = await createApprovedQuote({ clientId: fixtures.clientA.id });
     await prisma.quote.update({ where: { id: quoteId }, data: { archivedAt: new Date() } });
 
-    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber());
+    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, preArchiveToken.toISOString());
     expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
+    expect(quote.convertedInvoiceId).toBeNull();
+  });
+
+  it("F1.2D.2A follow-up — a stale revision rejected while the Quote is CURRENTLY APPROVED and UNARCHIVED (otherwise fully eligible): this independently proves the new revision guard itself, never merely the pre-existing archivedAt/status early checks masking it", async () => {
+    actAs(fixtures.owner, fixtures.orgA.id);
+    const { quoteId, updatedAt: staleToken } = await createApprovedQuote({ clientId: fixtures.clientA.id });
+
+    // A real archive -> unarchive round trip, through the real actions
+    // (never a raw DB mutation) — this is a genuine, independent
+    // business event that advances the Quote's own revision while
+    // returning it to exactly the same eligible (APPROVED, unarchived,
+    // unconverted) state `staleToken` itself was captured from. At the
+    // moment of the attempt below, EVERY early eligibility check
+    // (archivedAt === null, status === "APPROVED", clientId set) passes
+    // — the ONLY thing that can reject this attempt is the final guarded
+    // write's own `updatedAt: expectedDate` condition.
+    const archived = await archiveQuoteAction(quoteId, staleToken.toISOString());
+    expect(archived.ok).toBe(true);
+    const archivedQuote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
+    const unarchived = await unarchiveQuoteAction(quoteId, archivedQuote.updatedAt.toISOString());
+    expect(unarchived.ok).toBe(true);
+
+    const currentlyEligible = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
+    expect(currentlyEligible.status).toBe("APPROVED");
+    expect(currentlyEligible.archivedAt).toBeNull();
+    expect(currentlyEligible.clientId).toBe(fixtures.clientA.id);
+    expect(currentlyEligible.convertedInvoiceId).toBeNull();
+    // The row is genuinely, currently eligible — yet the token captured
+    // before the archive/unarchive round trip no longer matches.
+    expect(currentlyEligible.updatedAt.getTime()).not.toBe(staleToken.getTime());
+
+    const invoiceCountBefore = await prisma.invoice.count({ where: { organizationId: fixtures.orgA.id } });
+    const lineItemCountBefore = await prisma.invoiceLineItem.count({ where: { invoice: { organizationId: fixtures.orgA.id } } });
+    const convertedActivityCountBefore = await prisma.activity.count({ where: { entityType: "QUOTE", entityId: quoteId, action: "CONVERTED" } });
+    const invoiceCreatedActivityCountBefore = await prisma.activity.count({ where: { entityType: "INVOICE", action: "CREATED" } });
+
+    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, staleToken.toISOString());
+    expect(result).toEqual({ ok: false, reason: "invalid_transition" });
+
+    // F1.2D.2A follow-up (second review) — every claim below is now a
+    // direct assertion, not inferred from the Invoice-row count alone
+    // (an earlier version of this test's own comment overclaimed
+    // InvoiceLineItem/numbering evidence it never actually asserted).
+    // No Invoice, no InvoiceLineItem, no convertedInvoiceId link, and no
+    // Activity row of either kind the real conversion path would have
+    // written survive the rolled-back transaction.
+    const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
+    expect(quote.convertedInvoiceId).toBeNull();
+    expect(quote.status).toBe("APPROVED");
+    const invoiceCountAfter = await prisma.invoice.count({ where: { organizationId: fixtures.orgA.id } });
+    expect(invoiceCountAfter).toBe(invoiceCountBefore);
+    const lineItemCountAfter = await prisma.invoiceLineItem.count({ where: { invoice: { organizationId: fixtures.orgA.id } } });
+    expect(lineItemCountAfter).toBe(lineItemCountBefore);
+    const convertedActivityCountAfter = await prisma.activity.count({ where: { entityType: "QUOTE", entityId: quoteId, action: "CONVERTED" } });
+    expect(convertedActivityCountAfter).toBe(convertedActivityCountBefore);
+    const invoiceCreatedActivityCountAfter = await prisma.activity.count({ where: { entityType: "INVOICE", action: "CREATED" } });
+    expect(invoiceCreatedActivityCountAfter).toBe(invoiceCreatedActivityCountBefore);
+    // No persistent numbering side effect: this app's own Invoice
+    // numbering is entirely user-supplied (never an auto-incrementing
+    // sequence of any kind — confirmed by reading
+    // convertQuoteToInvoiceAction's own header comment and its literal
+    // `invoiceNumber` parameter), so there is no separate counter state
+    // for a rolled-back attempt to have advanced in the first place;
+    // the Invoice-row-count assertion above is already the complete
+    // check for this path, not merely a proxy for it.
+
+    // The Quote is still genuinely convertible — a FRESH token succeeds
+    // normally, proving this was purely a revision rejection, not some
+    // other latent eligibility problem.
+    const freshToken = (await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } })).updatedAt;
+    const retried = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, freshToken.toISOString());
+    expect(retried.ok).toBe(true);
   });
 
   it("52. repeat conversion of an already-converted Quote is rejected", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id });
-    const first = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber());
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id });
+    const first = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, updatedAt.toISOString());
     expect(first.ok).toBe(true);
 
-    const second = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber());
+    // F1.2D.2A — deliberately reuses the SAME, now-stale token the first
+    // call used: the guarded write's `convertedInvoiceId: null` AND
+    // `updatedAt: expectedDate` both now fail to match, and the
+    // same-transaction re-read correctly finds convertedInvoiceId already
+    // set, mapping to "already_converted" either way.
+    const second = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, updatedAt.toISOString());
     expect(second).toEqual({ ok: false, reason: "already_converted" });
   });
 
   it("a missing/foreign quoteId is rejected", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const result = await convertQuoteToInvoiceAction(randomUUID(), uniqueInvoiceNumber());
+    const result = await convertQuoteToInvoiceAction(randomUUID(), uniqueInvoiceNumber(), undefined, new Date().toISOString());
     expect(result).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("a foreign-org Quote id is rejected, indistinguishable from nonexistent", async () => {
     actAs(fixtures.orgBOwner, fixtures.orgB.id);
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientB.id });
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientB.id });
     resetAuthMock();
 
     actAs(fixtures.owner, fixtures.orgA.id);
-    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber());
+    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, updatedAt.toISOString());
     expect(result).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("an empty invoiceNumber is rejected as a validation error before any DB write", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id });
-    const result = await convertQuoteToInvoiceAction(quoteId, "   ");
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id });
+    const result = await convertQuoteToInvoiceAction(quoteId, "   ", undefined, updatedAt.toISOString());
     expect(result).toEqual({ ok: false, reason: "validation", fieldErrors: { invoiceNumber: "Invoice number is required." } });
     const quote = await prisma.quote.findUniqueOrThrow({ where: { id: quoteId } });
     expect(quote.convertedInvoiceId).toBeNull();
@@ -225,8 +314,8 @@ describe("convertQuoteToInvoiceAction", () => {
 
   it("54. exactly one Quote CONVERTED Activity and one Invoice CREATED Activity are written", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id });
-    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber());
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id });
+    const result = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, updatedAt.toISOString());
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -238,13 +327,19 @@ describe("convertQuoteToInvoiceAction", () => {
 
   it("53. concurrent conversion attempts: exactly one Invoice, one convertedInvoiceId, one CONVERTED Activity, no orphaned line items", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id, items: [{ description: "Race item", quantity: "1", unitPrice: "10.00" }] });
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id, items: [{ description: "Race item", quantity: "1", unitPrice: "10.00" }] });
 
     const numberA = uniqueInvoiceNumber();
     const numberB = uniqueInvoiceNumber();
+    // F1.2D.2A — both attempts deliberately start from the SAME
+    // expectedUpdatedAt (the only revision either side could possibly
+    // have observed before either committed) — proving the existing
+    // convertedInvoiceId guard and the new updatedAt guard remain
+    // correct together under genuine concurrent contention, not just
+    // sequentially.
     const [settledA, settledB] = await Promise.allSettled([
-      convertQuoteToInvoiceAction(quoteId, numberA),
-      convertQuoteToInvoiceAction(quoteId, numberB),
+      convertQuoteToInvoiceAction(quoteId, numberA, undefined, updatedAt.toISOString()),
+      convertQuoteToInvoiceAction(quoteId, numberB, undefined, updatedAt.toISOString()),
     ]);
 
     const results = [settledA, settledB].map((s) => (s.status === "fulfilled" ? s.value : { ok: false as const, reason: "threw" as const }));
@@ -272,8 +367,8 @@ describe("convertQuoteToInvoiceAction", () => {
 
   it("56 & 57 & 58. deleting the converted DRAFT Invoice clears Quote.convertedInvoiceId, Quote remains APPROVED, and the Quote can be converted again with a new invoiceNumber", async () => {
     actAs(fixtures.owner, fixtures.orgA.id);
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id });
-    const first = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber());
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id });
+    const first = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, updatedAt.toISOString());
     expect(first.ok).toBe(true);
     if (!first.ok) return;
 
@@ -284,7 +379,13 @@ describe("convertQuoteToInvoiceAction", () => {
     expect(quoteAfterDelete.convertedInvoiceId).toBeNull();
     expect(quoteAfterDelete.status).toBe("APPROVED");
 
-    const second = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber());
+    // The Invoice's own onDelete: SetNull FK runs at the Postgres level,
+    // not through a Prisma `@updatedAt`-stamping UPDATE, so this Quote's
+    // own `updatedAt` is unaffected by the delete above — but a fresh
+    // read is still taken here rather than reusing the first call's own
+    // token, matching how a real caller would re-render this page after
+    // the delete before offering Convert again.
+    const second = await convertQuoteToInvoiceAction(quoteId, uniqueInvoiceNumber(), undefined, quoteAfterDelete.updatedAt.toISOString());
     expect(second.ok).toBe(true);
     if (!second.ok) return;
     expect(second.invoiceId).not.toBe(first.invoiceId);
@@ -319,8 +420,8 @@ describe("convertQuoteToInvoiceAction", () => {
       },
     });
 
-    const quoteId = await createApprovedQuote({ clientId: fixtures.clientA.id });
-    const result = await convertQuoteToInvoiceAction(quoteId, takenNumber);
+    const { quoteId, updatedAt } = await createApprovedQuote({ clientId: fixtures.clientA.id });
+    const result = await convertQuoteToInvoiceAction(quoteId, takenNumber, undefined, updatedAt.toISOString());
     expect(result).toEqual({ ok: false, reason: "duplicate_invoice_number" });
 
     // The real P2002 this triggers, even correctly caught and mapped,

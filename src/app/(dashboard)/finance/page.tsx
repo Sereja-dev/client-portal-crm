@@ -66,7 +66,7 @@ export default async function FinanceOverviewPage({ searchParams }: { searchPara
         <ReportsKpiCard
           label="Quotes awaiting approval"
           value={overview.quotesAwaitingApprovalCount}
-          hint="Sent, not yet expired — count, every currency"
+          hint="Issued, not yet expired — count, every currency"
         />
       </div>
     </div>

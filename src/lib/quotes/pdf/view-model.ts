@@ -80,7 +80,7 @@ export type QuotePdfLineItem = {
 
 export type QuotePdfViewModel = {
   quoteNumber: string;
-  /** A plain display label (e.g. "Sent", "Expired", "Converted") — always supplied by the caller via deriveQuoteStatusDisplay(), never re-derived here. */
+  /** A plain display label (e.g. "Issued", "Expired", "Converted") — always supplied by the caller via deriveQuoteStatusDisplay(), never re-derived here. */
   statusLabel: string;
   title: string | null;
   currency: string;

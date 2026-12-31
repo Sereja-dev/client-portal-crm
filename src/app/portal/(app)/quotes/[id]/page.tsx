@@ -177,6 +177,7 @@ export default async function PortalQuoteDetailPage({ params }: { params: Promis
               quoteNumber={quote.number}
               total={quote.total}
               currency={quote.currency}
+              expectedUpdatedAt={quote.updatedAt.toISOString()}
             />
           </div>
         )}
@@ -186,7 +187,7 @@ export default async function PortalQuoteDetailPage({ params }: { params: Promis
         )}
         {quote.status === "DECLINED" && (
           <p className="text-text-muted text-sm">
-            You declined this quote. The business may revise and resend it.
+            You declined this quote. The business may revise and issue it again.
           </p>
         )}
         {expired && !converted && (

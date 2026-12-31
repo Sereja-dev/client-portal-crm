@@ -146,7 +146,8 @@ test.describe("Approve / decline", () => {
       await page.getByRole("button", { name: "Decline quote", exact: true }).nth(1).click();
       await expect(page.getByText("Quote declined")).toBeVisible();
       await expect(page.getByText("Declined", { exact: true })).toBeVisible();
-      await expect(page.getByText(/business may revise and resend/i)).toBeVisible();
+      // F1.2D.2 — "issue it again," not "resend" (no email is ever sent).
+      await expect(page.getByText(/business may revise and issue it again/i)).toBeVisible();
       await expect(page.getByRole("button", { name: "Approve quote" })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Decline quote" })).toHaveCount(0);
     } finally {

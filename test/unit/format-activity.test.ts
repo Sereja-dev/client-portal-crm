@@ -196,6 +196,19 @@ describe("formatActivity — STATUS_CHANGED across entity types", () => {
     expect(result.detailLines).toEqual(["Issued → Paid"]);
   });
 
+  it("F1.2D.2 — Quote STATUS_CHANGED renders SENT as Issued, mirroring Invoice's own identical convention, scoped only to the QUOTE entity type", () => {
+    const sent = activity("QUOTE", "STATUS_CHANGED", { from: "DRAFT", to: "SENT" });
+    expect(sent.detailLines).toEqual(["Draft → Issued"]);
+    const fromSent = activity("QUOTE", "STATUS_CHANGED", { from: "SENT", to: "APPROVED" });
+    expect(fromSent.detailLines).toEqual(["Issued → Approved"]);
+    // A different entityType's own identical from/to pair is unaffected —
+    // confirms the Quote override is scoped to QUOTE alone, not global
+    // (mirrors the code's own "CLIENT/PROJECT/TASK ... are unaffected"
+    // comment, checked directly here for CLIENT).
+    const unrelated = activity("CLIENT", "STATUS_CHANGED", { from: "SENT", to: "APPROVED" });
+    expect(unrelated.detailLines).toEqual(["Sent → Approved"]);
+  });
+
   it("Invoice UPDATED lists the new field-name labels for Slice 2b's fields, never a value", () => {
     const result = activity("INVOICE", "UPDATED", {
       invoiceNumber: "INV-1",
@@ -300,6 +313,136 @@ describe("formatActivity — STATUS_CHANGED across entity types", () => {
   it("Contract STATUS_CHANGED with genuinely malformed metadata (missing to) falls back safely, never half-renders", () => {
     const result = activity("CONTRACT", "STATUS_CHANGED", { name: "Website Redesign Agreement", from: "SENT" });
     expect(result.actionLabel).toBe("Activity recorded");
+  });
+});
+
+/**
+ * F1.2D.2 follow-up — QUOTE was added to isDataEntity()/entityNoun() so
+ * its STATUS_CHANGED events (buildQuoteStatusChangeMetadata's own
+ * {from, to, actorName?} shape, no `name` key at all) render the
+ * SENT -> "Issued" override instead of the generic fallback. QUOTE's
+ * other three actions — CREATED/UPDATED (buildQuoteActivityMetadata:
+ * {number, status, actorName, changedFields?}) and CONVERTED
+ * (buildQuoteConvertedMetadata: {number, invoiceNumber, actorName}) —
+ * never carry a `name` key either, and nameField() has no QUOTE case
+ * (it defaults to "name"), so `str(metadata.name)` is always null for
+ * these three and they fall through to the exact same FALLBACK
+ * ("Activity recorded") they always rendered before this entityType was
+ * added — isDataEntity's QUOTE membership is, today, behaviorally
+ * equivalent to scoping the change to STATUS_CHANGED alone. Every case
+ * below uses the real metadata shapes the production builders actually
+ * emit, not synthetic ones.
+ */
+describe("formatActivity — Quote events (F1.2D.2 follow-up)", () => {
+  it("STATUS_CHANGED DRAFT -> SENT displays Draft -> Issued", () => {
+    const result = activity("QUOTE", "STATUS_CHANGED", { from: "DRAFT", to: "SENT" });
+    expect(result.detailLines).toEqual(["Draft → Issued"]);
+    expect(result.actionLabel).toBe("changed quote status");
+  });
+
+  it("STATUS_CHANGED SENT -> APPROVED displays Issued -> Approved", () => {
+    const result = activity("QUOTE", "STATUS_CHANGED", { from: "SENT", to: "APPROVED" });
+    expect(result.detailLines).toEqual(["Issued → Approved"]);
+  });
+
+  it("STATUS_CHANGED SENT -> DECLINED displays Issued -> Declined", () => {
+    const result = activity("QUOTE", "STATUS_CHANGED", { from: "SENT", to: "DECLINED" });
+    expect(result.detailLines).toEqual(["Issued → Declined"]);
+  });
+
+  it("STATUS_CHANGED SENT -> DECLINED carries a Portal actor's name (actorId is always null for a Portal-driven transition)", () => {
+    const result = activity(
+      "QUOTE",
+      "STATUS_CHANGED",
+      { from: "SENT", to: "DECLINED", actorName: "Jane Client" },
+      null,
+    );
+    expect(result.detailLines).toEqual(["Issued → Declined"]);
+    expect(result.actorLabel).toBe("Jane Client");
+  });
+
+  it("STATUS_CHANGED SENT -> DRAFT (an edit resets a live SENT quote) displays Issued -> Draft", () => {
+    const result = activity("QUOTE", "STATUS_CHANGED", { from: "SENT", to: "DRAFT" });
+    expect(result.detailLines).toEqual(["Issued → Draft"]);
+  });
+
+  it("STATUS_CHANGED DECLINED -> DRAFT (Reopen) displays Declined -> Draft, with no Issued/SENT override misapplied to either side", () => {
+    const result = activity("QUOTE", "STATUS_CHANGED", { from: "DECLINED", to: "DRAFT" });
+    expect(result.detailLines).toEqual(["Declined → Draft"]);
+  });
+
+  it("CREATED (buildQuoteActivityMetadata's real shape: number/status/actorName, no name) falls back safely — unchanged by adding QUOTE to isDataEntity", () => {
+    const result = activity("QUOTE", "CREATED", { number: "Q-0001", status: "DRAFT", actorName: "Jane Doe" });
+    expect(result.actionLabel).toBe("Activity recorded");
+    expect(result.entityLabel).toBeNull();
+    expect(result.detailLines).toEqual([]);
+  });
+
+  it("UPDATED with changedFields (buildQuoteActivityMetadata's real shape) falls back safely — changed-field detail is not shown without a name", () => {
+    const result = activity("QUOTE", "UPDATED", {
+      number: "Q-0001",
+      status: "DRAFT",
+      actorName: "Jane Doe",
+      changedFields: ["currency", "validUntil"],
+    });
+    expect(result.actionLabel).toBe("Activity recorded");
+  });
+
+  it("UPDATED archive/unarchive (changedFields: ['archivedAt']) falls back safely, same as any other Quote UPDATED", () => {
+    const result = activity("QUOTE", "UPDATED", {
+      number: "Q-0001",
+      status: "DRAFT",
+      actorName: "Jane Doe",
+      changedFields: ["archivedAt"],
+    });
+    expect(result.actionLabel).toBe("Activity recorded");
+  });
+
+  it("CONVERTED (buildQuoteConvertedMetadata's real shape: number/invoiceNumber/actorName) falls back safely — never leaks the Invoice id or number through the Quote's own event", () => {
+    const result = activity("QUOTE", "CONVERTED", { number: "Q-0001", invoiceNumber: "INV-0042", actorName: "Jane Doe" });
+    expect(result.actionLabel).toBe("Activity recorded");
+    expect(result.detailLines).toEqual([]);
+  });
+
+  it("STATUS_CHANGED missing `to` falls back safely, never half-renders", () => {
+    const result = activity("QUOTE", "STATUS_CHANGED", { from: "DRAFT" });
+    expect(result.actionLabel).toBe("Activity recorded");
+  });
+
+  it("STATUS_CHANGED with null metadata falls back safely", () => {
+    const result = activity("QUOTE", "STATUS_CHANGED", null);
+    expect(result.actionLabel).toBe("Activity recorded");
+  });
+
+  // F1.2D.2 final pre-push verification — a genuinely corrupted/historical
+  // Activity row whose from/to happens to collide with an
+  // Object.prototype member name must still render a plain string
+  // detail line, never a function/object leaking into the UI (see
+  // formatQuoteStatusLabel's own "Object.prototype collision safety"
+  // tests in quote-status-label.test.ts for the underlying fix).
+  it("STATUS_CHANGED with from/to colliding with Object.prototype member names still renders a safe string, never a function or object", () => {
+    const result = activity("QUOTE", "STATUS_CHANGED", { from: "constructor", to: "toString" });
+    expect(result.detailLines).toHaveLength(1);
+    expect(typeof result.detailLines[0]).toBe("string");
+    expect(result.detailLines[0]).toBe("Constructor → Tostring");
+  });
+
+  it("an unrecognized action within QUOTE falls back safely, never throws", () => {
+    // FILE_UPLOADED is a real ActivityAction value, just never one QUOTE
+    // actually produces — confirms the shared fallback path (not a
+    // QUOTE-specific branch) handles it.
+    const result = activity("QUOTE", "FILE_UPLOADED", { number: "Q-0001" });
+    expect(result.actionLabel).toBe("Activity recorded");
+  });
+
+  it("Invoice's own identical SENT -> Issued override is untouched by the Quote addition — same assertion as above, re-run after QUOTE's own test block to catch any cross-entityType leakage", () => {
+    const result = activity("INVOICE", "STATUS_CHANGED", { invoiceNumber: "INV-1", from: "SENT", to: "PAID" });
+    expect(result.detailLines).toEqual(["Issued → Paid"]);
+  });
+
+  it("Lead's own historical no-name STATUS_CHANGED shape is untouched by the Quote addition (Lead was already in isDataEntity before this follow-up)", () => {
+    const result = activity("LEAD", "STATUS_CHANGED", { from: "NEW", to: "CONTACTED" });
+    expect(result.detailLines).toEqual(["New → Contacted"]);
   });
 });
 

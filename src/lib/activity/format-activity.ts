@@ -1,5 +1,6 @@
 import { formatCurrency, formatStatusLabel } from "@/lib/format";
 import { formatInvoiceStatusLabel } from "@/lib/invoices/status-label";
+import { formatQuoteStatusLabel } from "@/lib/quotes/status-label";
 import type { ActivityAction, ActivityEntityType } from "@/generated/prisma/enums";
 
 export type ActivityDisplayModel = {
@@ -132,6 +133,18 @@ function isDataEntity(entityType: ActivityEntityType): boolean {
     // never read by buildDataEntityModel below — harmless, not a shape
     // mismatch.
     entityType === "CONTRACT" ||
+    // F1.2D.2 — QUOTE's own STATUS_CHANGED metadata
+    // (buildQuoteStatusChangeMetadata, {from, to, actorName?}) is already
+    // the same shape this shared builder already handles for LEAD
+    // (no `name` key at all — the same graceful "missing name" fallback
+    // that comment above already documents applies here too). Quote's
+    // own CREATED/UPDATED/DELETED/CONVERTED metadata uses `number`, not
+    // `name` — nameField() below has no QUOTE case, so those actions
+    // still fall through to the neutral FALLBACK exactly as they did
+    // before this entityType was added here; only STATUS_CHANGED (the
+    // one action this task's own SENT->"Issued" terminology fix
+    // actually touches) newly renders with real detail.
+    entityType === "QUOTE" ||
     // Calendar V1 — CalendarEvent's own CREATED/UPDATED metadata
     // (src/lib/calendar-events/service.ts) is deliberately written in
     // this exact same generic shape ({name: title} / {changedFields}),
@@ -157,6 +170,8 @@ function entityNoun(entityType: ActivityEntityType): string {
       return "lead";
     case "CONTRACT":
       return "contract";
+    case "QUOTE":
+      return "quote";
     case "CALENDAR_EVENT":
       return "event";
     default:
@@ -194,11 +209,15 @@ function buildDataEntityModel(
     const to = str(metadata.to);
     if (!from || !to) return FALLBACK;
     const name = str(metadata[nameField(entityType)]);
-    // INVOICE's SENT enum value renders as "Issued" everywhere in the
-    // staff UI (docs/invoicing-architecture.md §3.1) — scoped to this one
-    // entityType so CLIENT/PROJECT/TASK STATUS_CHANGED events (which share
-    // this same code path) are unaffected.
-    const label = entityType === "INVOICE" ? formatInvoiceStatusLabel : formatStatusLabel;
+    // INVOICE's and QUOTE's own SENT enum values each render as "Issued"
+    // in their own staff UI (docs/invoicing-architecture.md §3.1 for
+    // Invoice; F1.2D.2 for Quote — neither currently sends an email when
+    // marked SENT, so "Sent" implied a communication that never
+    // happened) — scoped to these two entityTypes so CLIENT/PROJECT/TASK
+    // STATUS_CHANGED events (which share this same code path) are
+    // unaffected.
+    const label =
+      entityType === "INVOICE" ? formatInvoiceStatusLabel : entityType === "QUOTE" ? formatQuoteStatusLabel : formatStatusLabel;
     return {
       actionLabel: name ? `changed ${noun} ${name} status` : `changed ${noun} status`,
       entityLabel: name,

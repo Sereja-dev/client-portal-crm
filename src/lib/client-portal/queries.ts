@@ -387,6 +387,14 @@ export type PortalQuoteLineItem = {
 export type PortalQuoteConvertedInvoice = { id: string; invoiceNumber: string };
 
 export type PortalQuoteDetail = PortalQuoteSummary & {
+  /**
+   * F1.2D.2A — the Quote's own current `updatedAt`, exposed on the
+   * detail shape only (never the list/summary shape, which has no
+   * revision-sensitive control of its own) so the Portal detail page can
+   * bind it into approvePortalQuoteAction/declinePortalQuoteAction as
+   * their required `expectedUpdatedAt` revision token.
+   */
+  updatedAt: Date;
   subtotal: number;
   discountType: string;
   discountAmount: number | null;
@@ -503,6 +511,7 @@ export async function getPortalQuote(
     },
     select: {
       ...QUOTE_SUMMARY_SELECT,
+      updatedAt: true,
       subtotal: true,
       discountType: true,
       discountAmount: true,
@@ -531,6 +540,7 @@ export async function getPortalQuote(
 
   return {
     ...toQuoteSummary(quote),
+    updatedAt: quote.updatedAt,
     subtotal: Number(quote.subtotal),
     discountType: quote.discountType,
     discountAmount: quote.discountAmount === null ? null : Number(quote.discountAmount),

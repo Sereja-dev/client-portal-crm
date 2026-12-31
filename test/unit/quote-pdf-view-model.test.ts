@@ -34,7 +34,7 @@ const recipient = { name: "Jane Client", type: "CLIENT" as const, email: "jane@e
 function baseInput(overrides: Partial<QuotePdfBuildInput> = {}): QuotePdfBuildInput {
   return {
     quoteNumber: "Q-0001",
-    statusLabel: "Sent",
+    statusLabel: "Issued",
     title: null,
     currency: "USD",
     issueDate: new Date("2026-08-17T00:00:00.000Z"),

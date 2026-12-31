@@ -41,6 +41,7 @@ import { ColumnVisibilityControl } from "@/components/list/column-visibility-con
 import { QuoteDesktopTable, type QuoteTableRow } from "@/components/quotes/quote-desktop-table";
 import { organizationCalendarDate } from "@/lib/quotes/status";
 import { resolveQuoteOrganizationTimezone } from "@/lib/quotes/organization-timezone";
+import { formatQuoteStatusLabel } from "@/lib/quotes/status-label";
 
 export const metadata: Metadata = {
   title: "Quotes — Aqenra",
@@ -48,15 +49,6 @@ export const metadata: Metadata = {
 
 const PRIMARY_LINK_CLASSES =
   "focus-visible:ring-focus-ring rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2";
-
-const STATUS_FILTER_LABELS: Record<string, string> = {
-  DRAFT: "Draft",
-  SENT: "Sent",
-  APPROVED: "Approved",
-  DECLINED: "Declined",
-  EXPIRED: "Expired",
-  CONVERTED: "Converted",
-};
 
 const SORT_OPTIONS = [
   { value: "createdAt:desc", label: "Newest first" },
@@ -279,7 +271,7 @@ export default async function QuotesPage({
                 value: listParams.status ?? "",
                 options: [
                   { value: "", label: "All statuses" },
-                  ...QUOTE_STATUS_FILTER_VALUES.map((value) => ({ value, label: STATUS_FILTER_LABELS[value] })),
+                  ...QUOTE_STATUS_FILTER_VALUES.map((value) => ({ value, label: formatQuoteStatusLabel(value) })),
                 ],
               },
               {
@@ -342,7 +334,7 @@ export default async function QuotesPage({
         ) : (
           <EmptyState
             title="No quotes yet"
-            description="Create a quote for a lead or a client, send it, and track it through approval — right through to converting it into an invoice."
+            description="Create a quote for a lead or a client, issue it, and track it through approval — right through to converting it into an invoice."
             action={
               <Link href="/quotes/new" className={PRIMARY_LINK_CLASSES}>
                 Create quote
