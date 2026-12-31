@@ -1,9 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { siteConfig } from "@/config/site";
 import { SidebarAccountMenu } from "@/components/layout/sidebar-account-menu";
+import { GuardedNavLink } from "@/components/forms/guarded-nav-link";
 import {
   HomeIcon,
   SalesIcon,
@@ -375,7 +375,7 @@ export function Sidebar({
         if (group.links.length === 1) {
           const link = group.links[0];
           return (
-            <Link
+            <GuardedNavLink
               key={group.key}
               href={link.href}
               aria-current={groupActive ? "page" : undefined}
@@ -384,7 +384,7 @@ export function Sidebar({
             >
               <Icon className="h-4 w-4 shrink-0" />
               <span>{group.label}</span>
-            </Link>
+            </GuardedNavLink>
           );
         }
 
@@ -446,7 +446,7 @@ export function Sidebar({
                 {group.links.map((link) => {
                   const childActive = isActive(pathname, link.href);
                   return (
-                    <Link
+                    <GuardedNavLink
                       key={link.href}
                       href={link.href}
                       aria-current={childActive ? "page" : undefined}
@@ -454,7 +454,7 @@ export function Sidebar({
                       className={`${CHILD_ROW_BASE} whitespace-nowrap ${activeLinkClasses(childActive)}`}
                     >
                       {link.label}
-                    </Link>
+                    </GuardedNavLink>
                   );
                 })}
               </div>

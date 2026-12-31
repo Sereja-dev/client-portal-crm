@@ -22,6 +22,17 @@ export type ConfirmDialogHandle = {
  * without a second, separately-wired description element: this one <p>
  * is already the dialog's own aria-describedby target, so anything placed
  * here is automatically part of the dialog's accessible description.
+ *
+ * `onClose` (optional) — F1.2D.2D.1: the native `<dialog>`'s own `close`
+ * event, which the browser already fires exactly once however the dialog
+ * closed (Cancel, Confirm, Escape, or a backdrop click — every one of
+ * those already calls `dialogRef.current?.close()` below, directly or
+ * via the browser's own built-in Escape handling). Forwarded, not newly
+ * invented: every existing caller that doesn't pass it is unaffected.
+ * This is what lets a caller distinguish "the user explicitly chose
+ * Leave" (its own `onConfirm`) from "the dialog closed for any other
+ * reason, including Stay" without this component needing a separate,
+ * second callback for every one of those other reasons.
  */
 export function ConfirmDialog({
   ref,
@@ -31,6 +42,7 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   destructive = false,
   onConfirm,
+  onClose,
 }: {
   ref?: Ref<ConfirmDialogHandle>;
   title: string;
@@ -39,6 +51,7 @@ export function ConfirmDialog({
   cancelLabel?: string;
   destructive?: boolean;
   onConfirm: () => void;
+  onClose?: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -53,6 +66,7 @@ export function ConfirmDialog({
       ref={dialogRef}
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
+      onClose={onClose}
       onClick={(event) => {
         if (event.target === dialogRef.current) {
           dialogRef.current?.close();

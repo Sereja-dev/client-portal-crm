@@ -4,6 +4,7 @@ import { useRef, useTransition } from "react";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SpinnerIcon } from "@/components/ui/icons";
 import { useToast } from "@/components/toast/toast-provider";
+import { useDashboardUnsavedChangesGuard } from "@/components/forms/dashboard-unsaved-changes-guard";
 import type { OrganizationSwitcherItem } from "@/lib/current-user";
 
 /**
@@ -22,6 +23,7 @@ export function OrganizationSwitcher({
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const [isPending, startTransition] = useTransition();
   const { showToast } = useToast();
+  const guard = useDashboardUnsavedChangesGuard();
 
   if (!active) return null;
 
@@ -76,7 +78,19 @@ export function OrganizationSwitcher({
             key={org.organizationId}
             type="button"
             disabled={isPending}
-            onClick={() => handleSelect(org.organizationId)}
+            onClick={() => {
+              // F1.2D.2D.1 — the same no-op guard handleSelect's own
+              // body repeats (isPending / already-active) is checked
+              // here too, deliberately, so re-selecting the current
+              // organization — or any click while a switch is already
+              // in flight — is still a true no-op and never pops the
+              // "Leave without saving?" dialog for a navigation that
+              // was never actually going to happen.
+              if (isPending || org.organizationId === active!.organizationId) return;
+              const run = () => handleSelect(org.organizationId);
+              if (guard) guard.confirmIfDirty(run);
+              else run();
+            }}
             // group/muted (a NAMED group, not plain `group`) — this
             // button sits inside the outer <details className="group
             // relative"> above, which already owns the unnamed `group`
