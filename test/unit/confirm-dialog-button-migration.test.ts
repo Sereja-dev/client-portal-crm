@@ -45,8 +45,19 @@ describe("ConfirmDialog — destructive action migrated to the shared Button `da
   });
 
   it("Cancel is untouched — still a raw button with its own original secondary-text styling, not converted to the shared Button `secondary` variant in this slice", () => {
-    const cancelButtonMatch = source.match(/onClick=\{\(\)\s*=>\s*dialogRef\.current\?\.close\(\)\}[\s\S]{0,300}/);
+    // F1.2D.2D.1 independent review (final round) §3 — Cancel's own
+    // onClick body is no longer a single expression: it now also calls
+    // `onDismiss?.()` (synchronously, before `close()`) so the dashboard
+    // navigation guard can clear its own pending callback before a
+    // stale `close` event ever could — see ConfirmDialog's own `onDismiss`
+    // doc comment. This still matches on the one thing this test is
+    // actually about (Cancel's own styling, untouched), just without
+    // depending on the onClick body being exactly one expression.
+    const cancelButtonMatch = source.match(
+      /onClick=\{\(\)\s*=>\s*\{[\s\S]*?dialogRef\.current\?\.close\(\);?\s*\}\}[\s\S]{0,300}/,
+    );
     expect(cancelButtonMatch).not.toBeNull();
+    expect(cancelButtonMatch![0]).toContain("onDismiss?.()");
     expect(cancelButtonMatch![0]).toContain("text-text-secondary");
     expect(cancelButtonMatch![0]).toContain("hover:bg-[var(--hover)]");
   });

@@ -29,6 +29,7 @@ function RecentSearchResultsSection({
   activeRecentIndex,
   onHover,
   onSelect,
+  onConfirmedSelect,
   onClear,
   itemRefs,
 }: {
@@ -36,6 +37,7 @@ function RecentSearchResultsSection({
   activeRecentIndex: number;
   onHover: (index: number) => void;
   onSelect: (result: SearchResult) => void;
+  onConfirmedSelect: (result: SearchResult) => void;
   onClear: () => void;
   itemRefs: RefObject<Map<number, HTMLAnchorElement | null>>;
 }) {
@@ -61,6 +63,7 @@ function RecentSearchResultsSection({
             isActive={index === activeRecentIndex}
             onHover={() => onHover(index)}
             onSelect={onSelect}
+            onConfirmedSelect={onConfirmedSelect}
             ref={(el) => {
               itemRefs.current.set(index, el);
             }}
@@ -122,6 +125,7 @@ export function SearchResults({
   listboxId,
   onHover,
   onSelect,
+  onConfirmedSelect,
   itemRefs,
   recents,
   activeRecentIndex,
@@ -133,6 +137,7 @@ export function SearchResults({
   listboxId: string;
   onHover: (flatIndex: number) => void;
   onSelect: (result: SearchResult) => void;
+  onConfirmedSelect: (result: SearchResult) => void;
   itemRefs: RefObject<Map<number, HTMLAnchorElement | null>>;
   /** Global Search Slice B — empty whenever there's nothing to show, or no resolvable organizationId+userId yet (see use-recent-search-results.ts). */
   recents: RecentSearchResult[];
@@ -174,6 +179,7 @@ export function SearchResults({
             activeRecentIndex={activeRecentIndex}
             onHover={onRecentHover}
             onSelect={onSelect}
+            onConfirmedSelect={onConfirmedSelect}
             onClear={onClearRecents}
             itemRefs={recentItemRefs}
           />
@@ -209,6 +215,7 @@ export function SearchResults({
         activeIndex={state.activeIndex}
         onHover={onHover}
         onSelect={onSelect}
+        onConfirmedSelect={onConfirmedSelect}
         itemRefs={itemRefs}
       />
     ));

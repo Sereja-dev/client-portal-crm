@@ -1,6 +1,7 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useState, type ReactNode } from "react";
+import { useDashboardUnsavedChangesGuard } from "./dashboard-unsaved-changes-guard";
 
 type UnsavedChangesContextValue = {
   isDirty: boolean;
@@ -34,10 +35,33 @@ const UnsavedChangesContext = createContext<UnsavedChangesContextValue | null>(n
  * page needs to become a Client Component to use it), and is consumed
  * by exactly two component kinds: the guarded Cancel/Back link, and the
  * one form it wraps.
+ *
+ * F1.2D.2D.1 — additionally reports this exact same `isDirty` into the
+ * dashboard-wide `DashboardUnsavedChangesProvider`, if any is mounted
+ * above this Scope (it always is, in production — this Scope lives
+ * inside (dashboard)/layout.tsx's own provider — but never for a
+ * direct-render unit test, which gets the same safe no-op default this
+ * component's own context already uses). `useId()` gives every mounted
+ * Scope instance its own stable key, unique for as long as it stays
+ * mounted and never reused after unmount, so two different guarded
+ * pages (or, in principle, two Scopes on the same page) can never
+ * overwrite each other's own registration — only an explicit `false`
+ * report, or this effect's own cleanup on unmount, ever removes this
+ * one scope's own entry. The cleanup fires on every unmount, including
+ * React Strict Mode's own extra mount/unmount/mount cycle, and is
+ * idempotent either way: clearing an id that is already clear is a
+ * no-op.
  */
 export function UnsavedChangesScope({ children }: { children: ReactNode }) {
   const [isDirty, setIsDirty] = useState(false);
   useBeforeUnloadGuard(isDirty);
+
+  const scopeId = useId();
+  const dashboardGuard = useDashboardUnsavedChangesGuard();
+  useEffect(() => {
+    dashboardGuard?.setScopeDirty(scopeId, isDirty);
+    return () => dashboardGuard?.setScopeDirty(scopeId, false);
+  }, [dashboardGuard, scopeId, isDirty]);
 
   return <UnsavedChangesContext.Provider value={{ isDirty, setIsDirty }}>{children}</UnsavedChangesContext.Provider>;
 }

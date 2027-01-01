@@ -4,6 +4,7 @@ import { useEffect, useRef, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/toast/toast-provider";
+import { useReportPendingState } from "@/components/forms/use-report-pending-state";
 import { sendQuoteAction } from "@/app/(dashboard)/quotes/actions";
 
 const RATE_LIMIT_MESSAGE = "Too many requests. Please try again later.";
@@ -100,6 +101,13 @@ export function QuoteSendControl({
     onPendingChange?.(pending);
   }, [pending, onPendingChange]);
 
+  // F1.2D.2D.1 independent review §2/§3 — the CONFIRMED race: Issue is a
+  // genuinely in-flight mutation that a clean (not dirty) Quote can have
+  // outstanding, which the dashboard navigation guard's own, separate
+  // dirty-tracking has no way to see on its own. See
+  // useReportPendingState's own doc comment.
+  const { markPendingNow, markSettledNow } = useReportPendingState(pending);
+
   // F1.2D.2B — mirrors QuoteForm's own identical `submitLockRef`: a
   // plain ref, not state, so a second rapid click (true double-click, or
   // a click landing in the gap before `pending` itself has re-rendered)
@@ -111,6 +119,14 @@ export function QuoteSendControl({
     if (disabled || issueLockRef.current) return;
     if (onAcquireLock && !onAcquireLock("issue")) return;
     issueLockRef.current = true;
+    // F1.2D.2D.1 independent review §3 — marked synchronously, in the
+    // same synchronous block that is about to call `startTransition`
+    // (guaranteed, from here, to actually flip `pending` true on React's
+    // very next render) — see QuoteForm's own identical placement and
+    // its doc comment for why this exact spot, not any earlier
+    // bail-out-prone point, is what keeps this self-correcting rather
+    // than ever risking a permanently-stuck block.
+    markPendingNow();
     startTransition(async () => {
       let result: Awaited<ReturnType<typeof sendQuoteAction>>;
       try {
@@ -131,6 +147,9 @@ export function QuoteSendControl({
         // explicit-reload pattern instead.
         issueLockRef.current = false;
         onReleaseLock?.();
+        // F1.2D.2D.1 independent review (post-§3 correction) — see
+        // QuoteForm's own identical comment on this exact pattern.
+        markSettledNow();
         showToast(
           "We couldn't confirm whether this quote was issued. Check the latest version before trying again.",
           "error",
@@ -156,6 +175,7 @@ export function QuoteSendControl({
       }
       issueLockRef.current = false;
       onReleaseLock?.();
+      markSettledNow();
       if (result.reason === "rate_limited") {
         showToast(RATE_LIMIT_MESSAGE, "error");
       } else {

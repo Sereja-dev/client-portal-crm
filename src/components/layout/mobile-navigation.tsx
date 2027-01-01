@@ -1,10 +1,10 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "@/app/(dashboard)/actions";
 import { MoreIcon, CloseIcon, SignOutIcon } from "@/components/ui/icons";
+import { GuardedNavLink } from "@/components/forms/guarded-nav-link";
 import { Avatar } from "@/components/ui/avatar";
 import { buildSidebarGroups, isActive, type SidebarPermissionFlags } from "./sidebar";
 import {
@@ -123,7 +123,7 @@ export function MobileNavigation({
           const active = item.key === activeKey;
           const Icon = item.icon;
           return (
-            <Link
+            <GuardedNavLink
               key={item.key}
               href={item.href}
               aria-current={active ? "page" : undefined}
@@ -137,7 +137,7 @@ export function MobileNavigation({
             >
               <Icon className="h-5 w-5" />
               <span>{item.label}</span>
-            </Link>
+            </GuardedNavLink>
           );
         })}
         <button
@@ -209,7 +209,7 @@ export function MobileNavigation({
                     const active = isActive(pathname, link.href);
                     return (
                       <li key={link.href}>
-                        <Link
+                        <GuardedNavLink
                           href={link.href}
                           aria-current={active ? "page" : undefined}
                           prefetch={disablePrefetch ? false : undefined}
@@ -223,7 +223,15 @@ export function MobileNavigation({
                             // unmounting this subtree) synchronously in
                             // that same tick risks racing Next's own
                             // navigation start; letting it finish first
-                            // avoids that race entirely.
+                            // avoids that race entirely. Fires exactly
+                            // the same way whether this click's own
+                            // navigation proceeds immediately or is
+                            // deferred by GuardedNavLink's own dirty
+                            // check below — closing this drawer is a
+                            // harmless, reversible UI action either way,
+                            // and leaves the shared confirmation dialog
+                            // (opened, if dirty, in this same click) as
+                            // the only thing left visible a moment later.
                             setTimeout(() => dialogRef.current?.close(), 0);
                           }}
                           className={`block rounded-md px-3 py-2 text-sm font-medium transition-colors ${
@@ -231,7 +239,7 @@ export function MobileNavigation({
                           }`}
                         >
                           {link.label}
-                        </Link>
+                        </GuardedNavLink>
                       </li>
                     );
                   })}

@@ -1,9 +1,22 @@
 "use client";
 
-import Link from "next/link";
+import { GuardedNavLink } from "@/components/forms/guarded-nav-link";
 import { relativeTime } from "@/lib/notifications/relative-time";
 import type { NotificationBellItem } from "./notification-bell";
 
+/**
+ * F1.2D.2D.1 independent review §5 — `onNavigate` here is unchanged: the
+ * dropdown-closing callback (`NotificationBell`'s own `close`), wired
+ * through `onClick` exactly as before, firing unconditionally on every
+ * click (dirty, clean, blocked, or deferred alike) — the same
+ * already-established "closing is a harmless, reversible UI action
+ * either way" convention `MobileNavigation`'s own drawer-close comment
+ * documents. `onMarkRead`, by contrast, is a real server mutation
+ * (markNotificationReadAction) and must NOT fire for a click whose
+ * navigation the user goes on to cancel (Stay) — it now runs through
+ * `GuardedNavLink`'s own `onBeforeNavigate`, which fires exactly once,
+ * strictly when the navigation actually proceeds.
+ */
 export function NotificationItem({
   item,
   onMarkRead,
@@ -45,18 +58,18 @@ export function NotificationItem({
   if (item.link) {
     return (
       <li>
-        <Link
+        <GuardedNavLink
           href={item.link}
-          onClick={() => {
+          onClick={onNavigate}
+          onBeforeNavigate={() => {
             if (item.isUnread) onMarkRead();
-            onNavigate();
           }}
           className={`focus-visible:ring-focus-ring block px-4 py-3 transition-colors hover:bg-[var(--hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset ${
             item.isUnread ? "bg-accent-subtle" : ""
           }`}
         >
           {body}
-        </Link>
+        </GuardedNavLink>
       </li>
     );
   }

@@ -9,6 +9,7 @@ import { formatNotification } from "@/lib/notifications/format-notification";
 import type { NotificationBellItem } from "@/components/notifications/notification-bell";
 import { Sidebar } from "@/components/layout/sidebar";
 import { MobileNavigation } from "@/components/layout/mobile-navigation";
+import { DashboardUnsavedChangesProvider } from "@/components/forms/dashboard-unsaved-changes-guard";
 import { getCachedEffectivePermissionSet } from "@/lib/permissions/resolver";
 import { Header } from "@/components/layout/header";
 import { DemoBanner } from "@/components/layout/demo-banner";
@@ -164,82 +165,89 @@ export default async function DashboardLayout({
     // Sidebar's own internals. Absent entirely (renders null) for every
     // real organization — every element below is otherwise byte-identical
     // to before this change.
-    <div className="flex min-h-screen flex-col">
-      <DemoBanner isDemo={isDemoWorkspace} />
-      <div className="bg-surface-recessed flex flex-1 flex-col md:flex-row">
-        {/*
-          Aqenra Theme Persistence Phase C2 — authenticated DB -> cookie/
-          runtime reconciliation. currentUser already carries themeMode as
-          a plain scalar column (getOrCreateUser()'s own no-`select`
-          findUnique/upsert already returns every column), so this is zero
-          extra queries, not a new one. Organization switching never
-          touches this: themeMode lives on User, not Membership/
-          Organization, and this component only ever reads the prop below.
-        */}
-        <ThemePreferenceReconciler mode={dbThemeModeToRuntimeMode(currentUser.themeMode)} />
-        {/*
-          Sidebar Account Menu V1 — name/email are both already resolved
-          above (getCurrentMembership()'s own user.name; getVerifiedAuthUser()'s
-          own user.email, the exact same values MobileNavigation's own
-          account section below now receives too) — no new query. Sidebar
-          renders them only at `md` and up via its own pinned
-          SidebarAccountMenu footer; MobileNavigation renders them only
-          below `md`, inside its own More drawer's account section.
-        */}
-        <Sidebar
-          disablePrefetch={TEST_MODE}
-          permissions={sidebarPermissions}
-          name={currentUser.name}
-          email={user.email ?? ""}
-        />
-        {/*
-          min-w-0: at the md breakpoint this becomes a flex row item next to
-          the now-fixed-width Sidebar. Flex items default to `min-width:
-          auto`, so without this override the item refuses to shrink below
-          its content's intrinsic width — including a wide Table's own
-          `overflow-x-auto` wrapper, which can only actually clip/scroll
-          once its ancestor chain has somewhere to shrink to. Same root
-          cause class as header.tsx's own min-w-0 fix (see that file).
-        */}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <Header
-            userId={currentUser.id}
-            organizations={organizations}
-            unreadNotificationCount={unreadNotificationCount}
-            recentNotifications={recentNotifications}
-            aiAssistantAvailable={aiAssistantAvailable}
+    // F1.2D.2D.1 — scopes DashboardUnsavedChangesProvider to exactly this
+    // one mount of the authenticated dashboard shell: Sidebar, Header,
+    // MobileNavigation and `children` all share this one instance, and
+    // nothing outside this subtree (the Client Portal, Platform Admin,
+    // or any other layout) ever sees it.
+    <DashboardUnsavedChangesProvider>
+      <div className="flex min-h-screen flex-col">
+        <DemoBanner isDemo={isDemoWorkspace} />
+        <div className="bg-surface-recessed flex flex-1 flex-col md:flex-row">
+          {/*
+            Aqenra Theme Persistence Phase C2 — authenticated DB -> cookie/
+            runtime reconciliation. currentUser already carries themeMode as
+            a plain scalar column (getOrCreateUser()'s own no-`select`
+            findUnique/upsert already returns every column), so this is zero
+            extra queries, not a new one. Organization switching never
+            touches this: themeMode lives on User, not Membership/
+            Organization, and this component only ever reads the prop below.
+          */}
+          <ThemePreferenceReconciler mode={dbThemeModeToRuntimeMode(currentUser.themeMode)} />
+          {/*
+            Sidebar Account Menu V1 — name/email are both already resolved
+            above (getCurrentMembership()'s own user.name; getVerifiedAuthUser()'s
+            own user.email, the exact same values MobileNavigation's own
+            account section below now receives too) — no new query. Sidebar
+            renders them only at `md` and up via its own pinned
+            SidebarAccountMenu footer; MobileNavigation renders them only
+            below `md`, inside its own More drawer's account section.
+          */}
+          <Sidebar
+            disablePrefetch={TEST_MODE}
+            permissions={sidebarPermissions}
+            name={currentUser.name}
+            email={user.email ?? ""}
           />
           {/*
-            Design/polish: staff-app main content max-width. main itself
-            keeps its existing flex-1/p-6 responsibility unchanged; only a
-            new inner mx-auto max-w-7xl wrapper is added around children, so
-            content is centered and bounded on wide desktop viewports while
-            staying full-width (the cap never engages) on anything narrower
-            — matching the bounded-content convention Client Portal
-            ((app)/layout.tsx) and Platform Admin ((platform-admin)/
-            layout.tsx) already use, at a wider cap (7xl vs their 5xl) since
-            staff screens carry wider tables and denser operational content.
-            No individual page was touched — every existing page.tsx's own
-            className continues to apply inside this wrapper exactly as
-            before.
+            min-w-0: at the md breakpoint this becomes a flex row item next to
+            the now-fixed-width Sidebar. Flex items default to `min-width:
+            auto`, so without this override the item refuses to shrink below
+            its content's intrinsic width — including a wide Table's own
+            `overflow-x-auto` wrapper, which can only actually clip/scroll
+            once its ancestor chain has somewhere to shrink to. Same root
+            cause class as header.tsx's own min-w-0 fix (see that file).
           */}
-          <main className="flex-1 p-6">
-            <div className="mx-auto max-w-7xl">{children}</div>
-            <MobileNavigation
-              permissions={sidebarPermissions}
-              disablePrefetch={TEST_MODE}
-              name={currentUser.name}
-              email={user.email ?? ""}
+          <div className="flex min-w-0 flex-1 flex-col">
+            <Header
+              userId={currentUser.id}
+              organizations={organizations}
+              unreadNotificationCount={unreadNotificationCount}
+              recentNotifications={recentNotifications}
+              aiAssistantAvailable={aiAssistantAvailable}
             />
-          </main>
-          <FeedbackWidget
-            accountEmail={user.email ?? ""}
-            workspaceName={activeWorkspaceName}
-            supportAvailable={supportAvailable}
-            bugReportAvailable={bugReportAvailable}
-          />
+            {/*
+              Design/polish: staff-app main content max-width. main itself
+              keeps its existing flex-1/p-6 responsibility unchanged; only a
+              new inner mx-auto max-w-7xl wrapper is added around children, so
+              content is centered and bounded on wide desktop viewports while
+              staying full-width (the cap never engages) on anything narrower
+              — matching the bounded-content convention Client Portal
+              ((app)/layout.tsx) and Platform Admin ((platform-admin)/
+              layout.tsx) already use, at a wider cap (7xl vs their 5xl) since
+              staff screens carry wider tables and denser operational content.
+              No individual page was touched — every existing page.tsx's own
+              className continues to apply inside this wrapper exactly as
+              before.
+            */}
+            <main className="flex-1 p-6">
+              <div className="mx-auto max-w-7xl">{children}</div>
+              <MobileNavigation
+                permissions={sidebarPermissions}
+                disablePrefetch={TEST_MODE}
+                name={currentUser.name}
+                email={user.email ?? ""}
+              />
+            </main>
+            <FeedbackWidget
+              accountEmail={user.email ?? ""}
+              workspaceName={activeWorkspaceName}
+              supportAvailable={supportAvailable}
+              bugReportAvailable={bugReportAvailable}
+            />
+          </div>
         </div>
       </div>
-    </div>
+    </DashboardUnsavedChangesProvider>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import type { Ref } from "react";
+import { GuardedNavLink } from "@/components/forms/guarded-nav-link";
 import { SearchHighlight } from "./search-highlight";
 import type { SearchResult } from "@/lib/search/types";
 
@@ -22,6 +22,31 @@ const TYPE_LABEL: Record<SearchResult["type"], string> = {
  * already-proven-correct hash-fragment scroll behavior for a Comment's
  * `#comment-{id}` deep link, rather than a second, hand-rolled navigation
  * path.
+ *
+ * F1.2D.2D.1 independent review §4 — now `GuardedNavLink`, not a plain
+ * `Link`: a result can point into a guarded Invoice edit route, so
+ * selecting one while a DIFFERENT guarded form elsewhere in the
+ * dashboard shell is dirty must not silently discard it. Both the mouse
+ * path (a real click on this anchor) and the keyboard path (Enter,
+ * handled by `use-global-search.ts`/`search-dialog.tsx` simulating a
+ * click on this exact same anchor via `ref`) go through the identical,
+ * single `onNavigate` interception point below — no separate keyboard
+ * wiring needed.
+ *
+ * F1.2D.2D.1 independent review (final round) §5 — `onSelect` (closing
+ * the search overlay) and `onConfirmedSelect` (recording this as a
+ * Recent result) are now deliberately two separate callbacks, on two
+ * separate events. An earlier version recorded on the ordinary
+ * `onClick`, which fires on EVERY click — including one the user then
+ * dismissed with Stay, or one a pending operation blocked outright —
+ * recording a Recent entry for a page that was never actually visited.
+ * `onConfirmedSelect` runs through `onBeforeNavigate`, which fires
+ * exactly once, strictly when this navigation actually proceeds (see
+ * `GuardedNavLink`'s own doc comment) — the same fix already applied to
+ * `NotificationItem`'s mark-as-read. Closing the overlay stays on
+ * `onClick`, unconditional, since dismissing the search UI itself is a
+ * harmless, reversible action regardless of whether the navigation it
+ * was about to perform actually proceeds.
  *
  * `tabIndex={-1}` deliberately keeps this anchor out of the Tab order —
  * per docs/search-architecture.md §8/§9, this list uses `aria-
@@ -56,6 +81,7 @@ export function SearchResultItem({
   isActive,
   onHover,
   onSelect,
+  onConfirmedSelect,
   ref,
 }: {
   id: string;
@@ -64,17 +90,19 @@ export function SearchResultItem({
   isActive: boolean;
   onHover: () => void;
   onSelect: (result: SearchResult) => void;
+  onConfirmedSelect: (result: SearchResult) => void;
   ref?: Ref<HTMLAnchorElement>;
 }) {
   return (
     <li id={id} role="option" aria-selected={isActive}>
-      <Link
+      <GuardedNavLink
         ref={ref}
         href={result.url}
         tabIndex={-1}
         prefetch={false}
         onMouseEnter={onHover}
         onClick={() => onSelect(result)}
+        onBeforeNavigate={() => onConfirmedSelect(result)}
         className={`block rounded-md px-3 py-2 transition-colors ${
           isActive ? "bg-accent-subtle" : "hover:bg-[var(--hover)]"
         }`}
@@ -91,7 +119,7 @@ export function SearchResultItem({
             <SearchHighlight text={result.preview} query={query} />
           </p>
         )}
-      </Link>
+      </GuardedNavLink>
     </li>
   );
 }
