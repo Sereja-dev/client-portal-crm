@@ -183,18 +183,47 @@ export function SearchDialog({
   }
 
   /**
-   * Global Search Slice B — the one shared selection path (spec §29):
-   * fires identically whether the user picked a live result or re-picked
-   * an already-recent one (addRecentSearchResult's own dedupe-by-type+id
-   * already handles "move back to front" as the same operation as "add
-   * new" — no special-casing needed here). Only the minimal, already-
-   * display-safe fields are copied across — `result.preview` (a Comment's
-   * body snippet) is never read here, so it can never reach storage
-   * (spec §7/§43). Recording is synchronous, best-effort local storage
-   * (use-recent-search-results.ts never throws into this component), so
-   * it can never block or delay the navigation that follows.
+   * F1.2D.2D.1 independent review (final round) §5 — deliberately split
+   * into two separate handlers now. This one (`onSelect`, fired by
+   * `SearchResultItem`'s own ordinary `onClick`) ONLY closes the
+   * overlay — unconditional, on every click, dirty-form-blocked or not,
+   * exactly like `MobileNavigation`'s own drawer-close already does for
+   * the identical reason: dismissing this dialog is a harmless,
+   * reversible UI action regardless of what the click's own navigation
+   * ends up doing. Deferred a tick, same reasoning as NotificationBell's
+   * own close(): the click that just fired is the <Link>'s own
+   * navigation-triggering click, still bubbling through this same DOM
+   * tree — closing (and thereby resetting the live search state)
+   * synchronously in that same tick risks racing Next's own navigation
+   * start. Letting it finish first, then closing, avoids that race
+   * entirely.
    */
-  function handleResultSelected(result: SearchResult) {
+  function handleResultSelected() {
+    setTimeout(() => dialogRef.current?.close(), 0);
+  }
+
+  /**
+   * Global Search Slice B — the one shared Recent-recording path (spec
+   * §29): fires identically whether the user picked a live result or
+   * re-picked an already-recent one (addRecentSearchResult's own
+   * dedupe-by-type+id already handles "move back to front" as the same
+   * operation as "add new" — no special-casing needed here). Only the
+   * minimal, already-display-safe fields are copied across —
+   * `result.preview` (a Comment's body snippet) is never read here, so
+   * it can never reach storage (spec §7/§43).
+   *
+   * F1.2D.2D.1 independent review (final round) §5 — fired through
+   * `SearchResultItem`'s own `onConfirmedSelect` (→ `GuardedNavLink`'s
+   * `onBeforeNavigate`), NOT the ordinary click: this runs exactly once,
+   * strictly when the navigation this selection represents actually
+   * proceeds — never for a dismissed (Stay/Escape) confirmation, and
+   * never for a click a pending operation blocked outright. Recording
+   * is synchronous, best-effort local storage (use-recent-search-
+   * results.ts never throws into this component), so it can never
+   * block or delay the navigation that already, by this point, is
+   * genuinely under way.
+   */
+  function handleResultConfirmed(result: SearchResult) {
     recentsApi.record({
       type: result.type,
       id: result.id,
@@ -202,13 +231,6 @@ export function SearchDialog({
       subtitle: result.subtitle,
       url: result.url,
     });
-    // Deferred a tick, same reasoning as NotificationBell's own close():
-    // the click that just fired is the <Link>'s own navigation-triggering
-    // click, still bubbling through this same DOM tree — closing (and
-    // thereby resetting the live search state) synchronously in that same
-    // tick risks racing Next's own navigation start. Letting it finish
-    // first, then closing, avoids that race entirely.
-    setTimeout(() => dialogRef.current?.close(), 0);
   }
 
   const activeResult = state.flatResults[state.activeIndex];
@@ -259,6 +281,7 @@ export function SearchDialog({
         listboxId={listboxId}
         onHover={setActiveByHover}
         onSelect={handleResultSelected}
+        onConfirmedSelect={handleResultConfirmed}
         itemRefs={itemRefs}
         recents={recentsApi.recents}
         activeRecentIndex={activeRecentIndex}

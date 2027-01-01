@@ -164,8 +164,11 @@ export function DashboardUnsavedChangesProvider({
       // prompt would misrepresent a mutation that has already been
       // submitted as something the user could still simply discard).
       if (pendingRegistryRef.current.hasAny) {
+        // F1.2D.2D.1 independent review (final round) §7 — "save" was
+        // inaccurate: this same block also fires for a Quote Issue, an
+        // Invoice Issue, and an Invoice Send, none of which is a save.
         showToast(
-          "Please wait for the current save to finish before leaving this page.",
+          "Please wait for the current operation to finish before leaving this page.",
           "error",
         );
         return;
@@ -225,13 +228,28 @@ export function DashboardUnsavedChangesProvider({
           pendingRunRef.current = null;
           run?.();
         }}
-        onClose={() => {
-          // Fires for every way this dialog can close — Leave, Stay,
-          // Escape, or a backdrop click — always after onConfirm (above)
-          // already ran for the Leave case, so this never races it:
-          // clearing here is unconditional and idempotent, and is what
-          // correctly discards a stale pending run for every path that
-          // was never an explicit Leave.
+        // F1.2D.2D.1 independent review (final round) §3 — CONFIRMED,
+        // directly reproduced defect: this dialog is one single, shared
+        // instance reused across every successive confirmIfDirty call,
+        // and `close()` only QUEUES the native `close` event as a
+        // browser task rather than firing it synchronously. A
+        // reproduction (Stay dismissing one confirmation, then — within
+        // the SAME synchronous script, before that queued close event
+        // had any chance to run — a second, different guarded
+        // navigation opening a fresh confirmation on this same dialog)
+        // showed the first confirmation's own now-stale `onClose` firing
+        // AFTER the second confirmation's own run had already been
+        // stored, erasing it — confirming "Leave" on the reopened
+        // dialog then silently did nothing at all. Fixed by moving the
+        // clear onto `onDismiss` (see ConfirmDialog's own doc comment),
+        // which fires synchronously, in the SAME script as each
+        // dismissal gesture (Stay, backdrop, Escape) — strictly before
+        // `close()` is ever called, so nothing can be stored for a
+        // DIFFERENT, later request before this one has already been
+        // cleared. `onClose` no longer touches `pendingRunRef` at all —
+        // it has no reliable way to tell a stale close apart from a
+        // current one, and no longer needs to.
+        onDismiss={() => {
           pendingRunRef.current = null;
         }}
       />

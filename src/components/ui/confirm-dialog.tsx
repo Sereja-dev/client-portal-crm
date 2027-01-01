@@ -41,10 +41,30 @@ export type ConfirmDialogHandle = {
  * those already calls `dialogRef.current?.close()` below, directly or
  * via the browser's own built-in Escape handling). Forwarded, not newly
  * invented: every existing caller that doesn't pass it is unaffected.
- * This is what lets a caller distinguish "the user explicitly chose
- * Leave" (its own `onConfirm`) from "the dialog closed for any other
- * reason, including Stay" without this component needing a separate,
- * second callback for every one of those other reasons.
+ *
+ * `onDismiss` (optional) — F1.2D.2D.1 independent review (final round)
+ * §3: fires synchronously, in the SAME script execution as the user's
+ * own dismissal gesture (Stay/Cancel click, backdrop click, or Escape),
+ * strictly BEFORE this component calls `close()` on any of those paths.
+ * Added because `onClose` cannot safely be used for "clear whatever this
+ * dialog's own caller was tracking as pending": `close()` only QUEUES
+ * the native `close` event as a browser task, it does not fire it
+ * synchronously, so a caller that reuses one shared dialog instance
+ * across several, successive confirmations (the dashboard navigation
+ * guard does exactly this) can, in a confirmed, directly-reproduced
+ * sequence, dismiss one confirmation (queuing its own `close` event),
+ * synchronously open a SECOND, different confirmation on the very same
+ * dialog element before that queued event ever fires, and then have the
+ * FIRST confirmation's own now-stale `close` handler erase the SECOND
+ * confirmation's own, newer callback once it finally does fire — a
+ * caller relying on `onClose` alone to "clear the pending callback" has
+ * no way to tell a stale close apart from a current one. `onDismiss`
+ * closes that gap by giving the caller a synchronous signal at the exact
+ * moment of EACH dismissal, so it can clear its own state immediately,
+ * before any other request has a chance to be stored — never relying on
+ * the asynchronous `close` event for that at all. Fires for every
+ * non-confirm dismissal path (Stay/Cancel, backdrop, Escape); never for
+ * `onConfirm`'s own path, which already clears synchronously on its own.
  */
 export function ConfirmDialog({
   ref,
@@ -55,6 +75,7 @@ export function ConfirmDialog({
   destructive = false,
   onConfirm,
   onClose,
+  onDismiss,
 }: {
   ref?: Ref<ConfirmDialogHandle>;
   title: string;
@@ -64,6 +85,7 @@ export function ConfirmDialog({
   destructive?: boolean;
   onConfirm: () => void;
   onClose?: () => void;
+  onDismiss?: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -80,8 +102,14 @@ export function ConfirmDialog({
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       onClose={onClose}
+      // The native `cancel` event — unlike `close` — fires synchronously,
+      // specifically for Escape, before the browser's own subsequent
+      // close() call. This is Escape's own equivalent of the Stay/Cancel
+      // button's synchronous onClick below.
+      onCancel={() => onDismiss?.()}
       onClick={(event) => {
         if (event.target === dialogRef.current) {
+          onDismiss?.();
           dialogRef.current?.close();
         }
       }}
@@ -91,7 +119,10 @@ export function ConfirmDialog({
       <DialogActions>
         <button
           type="button"
-          onClick={() => dialogRef.current?.close()}
+          onClick={() => {
+            onDismiss?.();
+            dialogRef.current?.close();
+          }}
           className="border-border-strong text-text-secondary focus-visible:ring-focus-ring rounded-md border px-4 py-2 text-sm font-medium transition-colors hover:bg-[var(--hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
         >
           {cancelLabel}

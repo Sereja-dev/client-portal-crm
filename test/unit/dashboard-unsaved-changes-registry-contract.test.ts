@@ -132,12 +132,54 @@ describe("DashboardUnsavedChangesProvider — keyed-registry contract", () => {
   });
 
   it("onConfirm clears pendingRunRef BEFORE invoking it — consumed at most once", () => {
-    const onConfirmBody = source.slice(source.indexOf("onConfirm={() => {"), source.indexOf("onClose={() => {"));
+    const onConfirmBody = source.slice(source.indexOf("onConfirm={() => {"), source.indexOf("onDismiss={() => {"));
     const clearIndex = onConfirmBody.indexOf("pendingRunRef.current = null");
     const invokeIndex = onConfirmBody.indexOf("run?.()");
     expect(clearIndex).toBeGreaterThan(-1);
     expect(invokeIndex).toBeGreaterThan(-1);
     expect(clearIndex).toBeLessThan(invokeIndex);
+  });
+
+  it("F1.2D.2D.1 independent review (final round) §3 — the dialog is wired with onDismiss, not onClose, for clearing pendingRunRef", () => {
+    expect(source).toMatch(/onDismiss=\{\(\) => \{/);
+    const onDismissBody = source.slice(source.indexOf("onDismiss={() => {"));
+    expect(onDismissBody.indexOf("pendingRunRef.current = null")).toBeGreaterThan(-1);
+  });
+
+  it("F1.2D.2D.1 independent review (final round) §3 — this file never passes onClose to ConfirmDialog (the stale-close race's own root cause)", () => {
+    expect(source).not.toMatch(/onClose=\{/);
+  });
+});
+
+describe("ConfirmDialog — onDismiss fires synchronously for every non-confirm dismissal path", () => {
+  const source = readSource("src/components/ui/confirm-dialog.tsx");
+
+  it("the native cancel event (Escape) is wired to onDismiss", () => {
+    expect(source).toMatch(/onCancel=\{\(\) => onDismiss\?\.\(\)\}/);
+  });
+
+  it("the backdrop click calls onDismiss before close()", () => {
+    const clickBody = source.slice(source.indexOf("onClick={(event) => {"), source.indexOf("}}\n    >"));
+    const dismissIndex = clickBody.indexOf("onDismiss?.()");
+    const closeIndex = clickBody.indexOf("dialogRef.current?.close()");
+    expect(dismissIndex).toBeGreaterThan(-1);
+    expect(closeIndex).toBeGreaterThan(-1);
+    expect(dismissIndex).toBeLessThan(closeIndex);
+  });
+
+  it("onDismiss?.() appears exactly three times — the native cancel event, the backdrop click, and the Stay/Cancel button — never for onConfirm's own path", () => {
+    const occurrences = source.split("onDismiss?.()").length - 1;
+    expect(occurrences).toBe(3);
+  });
+
+  it("the Stay/Cancel button (the one with cancelLabel) calls onDismiss before close()", () => {
+    const cancelButtonStart = source.indexOf("{cancelLabel}");
+    const precedingSlice = source.slice(0, cancelButtonStart);
+    const dismissIndex = precedingSlice.lastIndexOf("onDismiss?.()");
+    const closeIndex = precedingSlice.lastIndexOf("dialogRef.current?.close()");
+    expect(dismissIndex).toBeGreaterThan(-1);
+    expect(closeIndex).toBeGreaterThan(-1);
+    expect(dismissIndex).toBeLessThan(closeIndex);
   });
 });
 

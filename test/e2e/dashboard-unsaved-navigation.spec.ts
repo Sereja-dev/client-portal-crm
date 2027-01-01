@@ -278,6 +278,128 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
     }
   });
 
+  test("G3. independent review (final round) §2 — a confirmed Cancel/Back navigation that stalls never discards this page's own unsaved-changes protection while the form remains mounted: a subsequent guarded navigation still prompts", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({ notes: "ORIGINAL" });
+    // Registered BEFORE `goto` — holding every GET to "/quotes" from the
+    // very start of this page's own life reliably catches both this
+    // link's own background prefetch and the eventual click-triggered
+    // navigation; registering afterward can race a prefetch that has
+    // already completed by then, letting the click-triggered navigation
+    // through via that now-unintercepted cache entry instead. Both
+    // patterns matter: Next's own RSC navigation fetch carries a
+    // `?_rsc=` query string the bare path alone won't match.
+    let heldCount = 0;
+    let resolveRelease: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      resolveRelease = resolve;
+    });
+    const holdHandler = async (route: import("@playwright/test").Route) => {
+      if (route.request().method() === "GET") {
+        heldCount += 1;
+        await held;
+        await route.continue();
+        return;
+      }
+      await route.continue();
+    };
+    await page.route("**/quotes", holdHandler);
+    await page.route("**/quotes?*", holdHandler);
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await page.getByLabel("Notes").fill("STILL DIRTY DURING STALLED NAV");
+
+      await page.getByRole("link", { name: "Back" }).click();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toBeVisible();
+      await page.getByRole("button", { name: "Leave" }).click();
+
+      // The destination is genuinely held — confirmed directly, not
+      // assumed — and the ORIGINAL Quote form is still mounted here,
+      // with its own unsaved content still visible.
+      await expect.poll(() => heldCount).toBeGreaterThan(0);
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+      await expect(page.getByLabel("Notes")).toHaveValue("STILL DIRTY DURING STALLED NAV");
+
+      // A second, separate guarded navigation attempt — while the
+      // first is still held — must still show the real dialog, not
+      // silently proceed as though the form were already clean.
+      await page.getByRole("link", { name: "Home" }).click();
+      await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toBeVisible();
+      await page.getByRole("button", { name: "Stay" }).click();
+    } finally {
+      resolveRelease?.();
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("G4. independent review (final round) §3 — a stale close event from an earlier dismissed confirmation never erases a newer, different confirmation's own pending callback", async ({
+    page,
+  }) => {
+    const extraMembership = await dbQuery<{ id: string }>("membership", "create", {
+      data: { userId: fixtures.owner.id, organizationId: fixtures.orgB.id, role: "MEMBER" },
+    });
+    const quote = await seedQuote({ notes: "ORIGINAL" });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await page.getByLabel("Notes").fill("STALE CLOSE REGRESSION");
+
+      // Open dialog A via Sidebar Home.
+      await page.getByRole("link", { name: "Home" }).click();
+      const dialog = page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE });
+      await expect(dialog).toBeVisible();
+
+      // Within ONE synchronous script execution: dismiss dialog A via
+      // Stay (closing it, which queues its own native `close` event as
+      // a browser task), then IMMEDIATELY — in the same synchronous
+      // turn, before that queued event has any chance to run — open a
+      // SECOND, different confirmation (the organization switcher) on
+      // the same shared dialog element. A pre-fix version of this
+      // dialog erased the second request's own callback once the
+      // first's stale close event finally fired, so confirming "Leave"
+      // on the reopened dialog silently did nothing at all.
+      const result = await page.evaluate((orgBSlug) => {
+        function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | null {
+          for (const btn of root.querySelectorAll("button")) {
+            if (btn.textContent?.trim() === text) return btn as HTMLButtonElement;
+          }
+          return null;
+        }
+        const stayBtn = findButtonByText(document, "Stay");
+        if (!stayBtn) return { error: "no Stay button found" };
+        stayBtn.click();
+
+        const detailsEls = [...document.querySelectorAll("header details")];
+        const switcherDetails = detailsEls.find(
+          (d) => !d.querySelector('summary[aria-label="Notifications"]'),
+        ) as HTMLDetailsElement | undefined;
+        if (!switcherDetails) return { error: "no switcher details found" };
+        switcherDetails.open = true;
+        const orgBButton = [...switcherDetails.querySelectorAll("button")].find((b) =>
+          b.textContent?.includes(orgBSlug),
+        ) as HTMLButtonElement | undefined;
+        if (!orgBButton) return { error: "no orgB button found" };
+        orgBButton.click();
+        return { error: null };
+      }, fixtures.orgB.slug);
+      expect(result.error).toBeNull();
+
+      // Let the stale close event (and anything else queued) actually
+      // run before inspecting the outcome.
+      await expect(dialog).toBeVisible();
+
+      // The reopened dialog's own callback must still be the NEWER,
+      // organization-switch one — confirming it must genuinely switch
+      // and land on /dashboard (switchOrganizationAction's own real
+      // success redirect), never silently do nothing.
+      await page.getByRole("button", { name: "Leave" }).click();
+      await expect(page).toHaveURL(/\/dashboard/);
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+      await dbQuery("membership", "deleteMany", { where: { id: extraMembership.id } });
+    }
+  });
+
   test("H. a successful Save produces no unnecessary prompt on the immediately following Sidebar navigation", async ({ page }) => {
     const quote = await seedQuote({});
     try {
@@ -368,7 +490,7 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
       await page.getByRole("link", { name: "Home" }).click();
       await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
-      await expect(page.getByText(/wait for the current save to finish/i)).toBeVisible();
+      await expect(page.getByText(/wait for the current operation to finish/i)).toBeVisible();
 
       // A second attempt while still pending is blocked the exact same
       // way — never stacks a dialog, never silently queues a second,
@@ -425,7 +547,7 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
       await page.getByRole("link", { name: "Home" }).click();
       await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
-      await expect(page.getByText(/wait for the current save to finish/i)).toBeVisible();
+      await expect(page.getByText(/wait for the current operation to finish/i)).toBeVisible();
 
       hold.release();
       await hold.cleanup();
@@ -467,7 +589,7 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
       // Blocked outright while genuinely pending — same as test K.
       await page.getByRole("link", { name: "Home" }).click();
       await expect(page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE })).toHaveCount(0);
-      await expect(page.getByText(/wait for the current save to finish/i)).toBeVisible();
+      await expect(page.getByText(/wait for the current operation to finish/i)).toBeVisible();
 
       hold.release();
       await hold.cleanup();
@@ -881,7 +1003,124 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
     }
   });
 
-  test("X. independent review §5 — Notifications: selecting a link from a dirty Quote requires confirmation, Stay never marks it read, and a confirmed Leave marks it read atomically with the one navigation it performs", async ({
+  test("W2. independent review (final round) §5 — Global Search Recent results: Stay and Escape never record a dismissed selection; a confirmed Leave records it exactly once", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({ notes: "ORIGINAL" });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await page.getByLabel("Notes").fill("DIRTY FOR RECENTS");
+
+      const dialog = page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE });
+      const searchTrigger = () => page.getByRole("button", { name: "Search (Cmd+K)" });
+      const searchInput = () => page.getByRole("combobox", { name: "Search" });
+      const option = () => page.getByRole("option", { name: new RegExp(fixtures.invoice.invoiceNumber) });
+
+      // Stay must never record the discarded selection.
+      await searchTrigger().click();
+      await searchInput().fill(fixtures.invoice.invoiceNumber);
+      await option().click();
+      await expect(dialog).toBeVisible();
+      await page.getByRole("button", { name: "Stay" }).click();
+
+      await searchTrigger().click();
+      await expect(page.getByText("Recent", { exact: true })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+
+      // Escape must not record it either.
+      await searchTrigger().click();
+      await searchInput().fill(fixtures.invoice.invoiceNumber);
+      await option().click();
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).not.toBeVisible();
+
+      await searchTrigger().click();
+      await expect(page.getByText("Recent", { exact: true })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+
+      // A confirmed Leave records it exactly once.
+      await searchTrigger().click();
+      await searchInput().fill(fixtures.invoice.invoiceNumber);
+      await option().click();
+      await page.getByRole("button", { name: "Leave" }).click();
+      await expect(page).toHaveURL(new RegExp(`/invoices/${fixtures.invoice.id}/edit$`));
+
+      await searchTrigger().click();
+      await expect(page.getByText("Recent", { exact: true })).toBeVisible();
+      await expect(page.getByRole("option", { name: new RegExp(fixtures.invoice.invoiceNumber) })).toHaveCount(1);
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("W3. independent review (final round) §6 — Global Search via keyboard: Ctrl/Cmd+K open, ArrowDown/Enter select, exactly one dialog, Escape preserves the form and records nothing, and an immediately following guarded navigation confirms correctly with no stale destination", async ({
+    page,
+  }) => {
+    const quote = await seedQuote({ notes: "ORIGINAL" });
+    try {
+      await page.goto(`/quotes/${quote.id}/edit`);
+      await page.getByLabel("Notes").fill("DIRTY FOR KEYBOARD SEARCH");
+      // The global shortcut deliberately never hijacks keystrokes away
+      // from an editable element (isEditableTarget) — move focus off
+      // the Notes textarea first, onto a genuinely non-editable element,
+      // before pressing it.
+      await page.getByRole("heading", { name: "Edit quote" }).click();
+
+      // A. open using the supported keyboard shortcut, not a click.
+      await page.keyboard.press("Control+k");
+      const searchInput = page.getByRole("combobox", { name: "Search" });
+      await expect(searchInput).toBeFocused();
+
+      await searchInput.fill(fixtures.invoice.invoiceNumber);
+      const option = page.getByRole("option", { name: new RegExp(fixtures.invoice.invoiceNumber) });
+      await expect(option).toBeVisible();
+
+      // B. select using keyboard navigation and Enter, never a mouse
+      // click — the single matching result is already the active
+      // (highlighted) option.
+      await expect(option).toHaveAttribute("aria-selected", "true");
+      await searchInput.press("Enter");
+
+      // C. exactly one dialog.
+      const dialog = page.getByRole("dialog", { name: LEAVE_DIALOG_TITLE });
+      await expect(dialog).toHaveCount(1);
+      await expect(dialog).toBeVisible();
+
+      // D. Escape closes it and preserves the original form.
+      await page.keyboard.press("Escape");
+      await expect(dialog).not.toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
+      await expect(page.getByLabel("Notes")).toHaveValue("DIRTY FOR KEYBOARD SEARCH");
+
+      // H. no accidental Recent entry from the dismissed selection.
+      await page.getByRole("button", { name: "Search (Cmd+K)" }).click();
+      await expect(page.getByText("Recent", { exact: true })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+
+      // I. focus restoration after dismissal — some genuinely focusable,
+      // visible element retains focus; it is never silently lost to
+      // <body>.
+      const activeTag = await page.evaluate(() => document.activeElement?.tagName ?? null);
+      expect(activeTag).not.toBeNull();
+      expect(activeTag).not.toBe("BODY");
+
+      // E. immediately attempt another protected navigation.
+      await page.getByRole("link", { name: "Home" }).click();
+
+      // F/G. confirm Leave and verify the CORRECT new destination —
+      // never a stale destination from the earlier, dismissed search
+      // selection.
+      await expect(dialog).toBeVisible();
+      await page.getByRole("button", { name: "Leave" }).click();
+      await expect(page).toHaveURL(/\/dashboard/);
+      await expect(page).not.toHaveURL(new RegExp(`/invoices/${fixtures.invoice.id}/edit`));
+    } finally {
+      await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
+    }
+  });
+
+  test("X. independent review §5/§9 — Notifications: selecting a link from a dirty Quote requires confirmation, Stay never marks it read, and a confirmed Leave invokes the mark-as-read callback exactly once, in the same gesture as the one navigation it performs (not a transactional guarantee — the callback and the navigation are two independent dispatches, each verified separately below)", async ({
     page,
   }) => {
     const notification = await dbQuery<{ id: string }>("notification", "create", {
@@ -913,9 +1152,17 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
       await page.getByRole("button", { name: "Stay" }).click();
       await expect(page.getByLabel("Notes")).toHaveValue("DIRTY DURING NOTIFICATIONS");
 
-      // Stay must never mark this notification read — onBeforeNavigate
-      // (which performs the mark-as-read) only ever runs when the
-      // navigation genuinely proceeds.
+      // Stay must never mark this notification read — the callback
+      // (`onMarkRead`, wired through `onBeforeNavigate`) only ever runs
+      // when the navigation genuinely proceeds. This is the one thing
+      // directly verified here: the callback was invoked, and the
+      // resulting mutation genuinely committed. It is NOT a
+      // transactional/atomic guarantee with the navigation itself —
+      // the callback (a fire-and-forget Server Action call, started
+      // inside a transition) and the navigation (router.push) are two
+      // independent dispatches with no shared commit or rollback; this
+      // test can only observe that both happened, in the expected
+      // order, for this one confirmed click.
       let unread = await dbQuery<{ readAt: Date | null }>("notification", "findUniqueOrThrow", {
         where: { id: notification.id },
         select: { readAt: true },
@@ -927,18 +1174,26 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
       await page.getByRole("button", { name: "Leave" }).click();
       await expect(page).toHaveURL(new RegExp(`/invoices/${fixtures.invoice.id}/edit$`));
 
-      unread = await dbQuery<{ readAt: Date | null }>("notification", "findUniqueOrThrow", {
-        where: { id: notification.id },
-        select: { readAt: true },
-      });
-      expect(unread.readAt).not.toBeNull();
+      // The navigation has already landed above; the mark-as-read
+      // mutation itself is fire-and-forget (pre-existing design, not
+      // touched by this task — see NotificationDropdown's own
+      // handleMarkOne) and is polled for here rather than asserted
+      // instantly, since its own completion is not awaited by, or
+      // synchronized with, the navigation in any way.
+      await expect(async () => {
+        unread = await dbQuery<{ readAt: Date | null }>("notification", "findUniqueOrThrow", {
+          where: { id: notification.id },
+          select: { readAt: true },
+        });
+        expect(unread.readAt).not.toBeNull();
+      }).toPass({ timeout: 5000 });
     } finally {
       await dbQuery("quote", "deleteMany", { where: { id: quote.id } });
       await dbQuery("notification", "deleteMany", { where: { id: notification.id } });
     }
   });
 
-  test("Y. independent review §9G — a confirmed Leave whose own action fails (network loss) never navigates away, and this page's own unsaved-changes protection is never silently dropped by having confirmed it", async ({
+  test("Y. independent review (final round) §4 — a confirmed Leave whose own action fails (a deterministically intercepted and aborted request) never navigates away, and this page's own unsaved-changes protection is never silently dropped by having confirmed it", async ({
     page,
   }) => {
     const extraMembership = await dbQuery<{ id: string }>("membership", "create", {
@@ -949,14 +1204,22 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
       await page.goto(`/quotes/${quote.id}/edit`);
       await page.getByLabel("Notes").fill("STILL DIRTY AFTER FAILED SWITCH");
 
-      // Same established technique as quotes.spec.ts's own aborted-
-      // request tests: route.abort() fails the underlying fetch()
-      // itself (a real lost connection), so the org switch's own
-      // Server Action call rejects rather than ever redirecting.
-      let aborted = false;
+      const cookiesBefore = await page.context().cookies();
+      const activeOrgCookieBefore = cookiesBefore.find((c) => c.name === "active_organization_id")?.value;
+
+      // Explicit proof of interception, not just an aborted boolean:
+      // count exactly how many POSTs to this route were seen, and
+      // independently capture the browser's own "requestfailed" event
+      // for the SAME request — confirming the network layer itself, not
+      // merely this test's own route handler, treated it as failed.
+      let interceptedCount = 0;
+      const requestFailedPromise = page.waitForEvent("requestfailed", {
+        predicate: (req) => req.method() === "POST" && req.url().includes(`/quotes/${quote.id}/edit`),
+        timeout: 10000,
+      });
       await page.route(`**/quotes/${quote.id}/edit`, async (route) => {
-        if (route.request().method() === "POST" && !aborted) {
-          aborted = true;
+        if (route.request().method() === "POST" && interceptedCount === 0) {
+          interceptedCount += 1;
           await route.abort("failed");
           return;
         }
@@ -970,11 +1233,33 @@ test.describe("F1.2D.2D.1 — dashboard unsaved-changes navigation guard", () =>
       await switcherDetails.locator("button").filter({ hasText: fixtures.orgB.slug }).click();
       await page.getByRole("button", { name: "Leave" }).click();
 
-      // The confirmed action genuinely failed — never navigated away,
-      // and the SAME mounted Quote form is still here, with its own
-      // unsaved content intact.
+      // Explicit proof the intended request was actually aborted at the
+      // network layer, not merely that our own handler ran.
+      const failedRequest = await requestFailedPromise;
+      expect(failedRequest.failure()).not.toBeNull();
+      expect(interceptedCount).toBe(1);
+
+      // Await the application's OWN observable failure-handling signal
+      // (the switcher's own catch-branch toast) instead of asserting
+      // immediately after the click, which could pass vacuously before
+      // anything has actually settled.
+      await expect(page.getByRole("status")).toBeVisible();
+
+      // Now that failure handling has genuinely settled: the confirmed
+      // action genuinely failed — never navigated away, and the SAME
+      // mounted Quote form is still here, with its own unsaved content
+      // intact.
       await expect(page).toHaveURL(new RegExp(`/quotes/${quote.id}/edit$`));
       await expect(page.getByLabel("Notes")).toHaveValue("STILL DIRTY AFTER FAILED SWITCH");
+
+      // No unintended persistence: the org switch's own Server Action
+      // (setActiveOrganization) never ran at all — its own cookie write
+      // is compared before/after, not asserted against a guessed
+      // absolute value (a fresh fixture org may or may not have had
+      // this cookie set at all beforehand).
+      const cookiesAfter = await page.context().cookies();
+      const activeOrgCookieAfter = cookiesAfter.find((c) => c.name === "active_organization_id")?.value;
+      expect(activeOrgCookieAfter).toBe(activeOrgCookieBefore);
 
       // Critically, this page's own dirty registration was never
       // cleared by that confirmed-but-failed attempt — an entirely

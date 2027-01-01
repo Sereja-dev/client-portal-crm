@@ -8,15 +8,22 @@ import { useDashboardUnsavedChangesGuard } from "./dashboard-unsaved-changes-gua
 type GuardedNavLinkProps = Omit<ComponentProps<typeof Link>, "href" | "onNavigate"> & {
   href: string;
   /**
-   * F1.2D.2D.1 independent review §6 — runs synchronously, exactly once,
-   * strictly at the moment this navigation actually proceeds: either
-   * immediately (nothing dirty/pending) or right after the user
+   * F1.2D.2D.1 independent review §6/§9 — runs synchronously, exactly
+   * once, strictly at the moment this navigation actually proceeds:
+   * either immediately (nothing dirty/pending) or right after the user
    * explicitly confirms "Leave." Never runs for a click that gets
    * blocked (a pending operation), deferred-then-dismissed (Stay), or
    * otherwise prevented. This is the one supported way for a caller to
-   * attach a side effect that must stay atomic with the navigation
-   * itself — e.g. NotificationItem's own mark-as-read, which must never
-   * fire for a click that the user went on to cancel.
+   * attach a side effect that must fire exactly once, in a fixed order
+   * relative to the navigation it accompanies — e.g. NotificationItem's
+   * own mark-as-read, which must never fire for a click that the user
+   * went on to cancel. Not an atomic operation in any transactional
+   * sense: `onBeforeNavigate`'s own callback and the navigation that
+   * follows it are two separate dispatches (a client-side mutation call,
+   * then a router.push/replace), each independently able to succeed or
+   * fail — there is no rollback of one if the other fails, and no shared
+   * commit. "Exactly once, correctly ordered" is the actual, verifiable
+   * guarantee; "atomic" is not claimed anywhere for this.
    *
    * Deliberately NOT a general composable `onNavigate` (see this
    * component's own header comment for why that composition cannot be

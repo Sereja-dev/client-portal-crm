@@ -31,6 +31,7 @@ export function SearchResultGroupSection({
   activeIndex,
   onHover,
   onSelect,
+  onConfirmedSelect,
   itemRefs,
 }: {
   type: SearchResultType;
@@ -39,6 +40,7 @@ export function SearchResultGroupSection({
   activeIndex: number;
   onHover: (flatIndex: number) => void;
   onSelect: (result: SearchResult) => void;
+  onConfirmedSelect: (result: SearchResult) => void;
   itemRefs: React.RefObject<Map<number, HTMLAnchorElement | null>>;
 }) {
   if (items.length === 0) return null;
@@ -58,6 +60,7 @@ export function SearchResultGroupSection({
             isActive={item.flatIndex === activeIndex}
             onHover={() => onHover(item.flatIndex)}
             onSelect={onSelect}
+            onConfirmedSelect={onConfirmedSelect}
             ref={(el) => {
               itemRefs.current.set(item.flatIndex, el);
             }}
